@@ -66,6 +66,13 @@ for k in ('AllSpacesAndDisplays', 'SystemDefault'):
     if 'Linked' in e: e['Desktop'] = e.pop('Linked')
     e['Idle'] = idle; e['Type'] = 'individual'
 d.setdefault('Displays', {}); d.setdefault('Spaces', {})
+def everywhere(n):   # per-display and per-Space entries override the general ones
+    if not isinstance(n, dict): return
+    if 'Linked' in n: n['Desktop'] = n.pop('Linked'); n['Type'] = 'individual'; n['Idle'] = idle
+    if 'Idle' in n: n['Idle'] = idle
+    for k, v in n.items():
+        if k not in ('Idle', 'Desktop'): everywhere(v)
+everywhere(d)
 os.makedirs(os.path.dirname(p), exist_ok=True)
 plistlib.dump(d, open(p, 'wb'), fmt=plistlib.FMT_BINARY)
 PY
