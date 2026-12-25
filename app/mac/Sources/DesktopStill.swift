@@ -10,6 +10,7 @@ final class DesktopStill {
     private(set) var busy = false
     private(set) var error: String?
     private var pending: DispatchWorkItem?
+    private var misses = 0
     private var latest: [String: URL] = [:]      // screen id -> still
 
     private let fm = FileManager.default
@@ -71,7 +72,12 @@ final class DesktopStill {
             win.still { [weak self] image in
                 guard let self = self, self.isOn else { return }
                 // Hidden behind a full-screen window, or nothing drawn yet: try again later.
-                guard let image = image, let jpeg = Self.jpeg(image) else { self.schedule(60); return }
+                guard let image = image, let jpeg = Self.jpeg(image) else {
+                    self.misses += 1
+                    if self.misses <= 3 { NSLog("Backgrounds: no still yet (\(image == nil ? "page hidden or loading" : "nothing drawn"))") }
+                    self.schedule(self.misses < 10 ? 4 : 60); return
+                }
+                self.misses = 0
                 do {
                     try self.fm.createDirectory(at: self.dir, withIntermediateDirectories: true)
                     // A new name each time, because macOS keeps showing the old picture for a known one.

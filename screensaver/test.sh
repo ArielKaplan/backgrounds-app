@@ -147,7 +147,7 @@ if [ "$PART" = still ]; then
 echo "== matching still as the desktop picture"
 match() { pkill -x Backgrounds; sleep 2; open "$APP" --args --match-desktop "$1"; sleep 18; }
 python3 /tmp/store.py desktops "$STORE" > /tmp/d0
-match on; ls -l "$HOME/Library/Application Support/Backgrounds/Stills"; python3 /tmp/store.py desktops "$STORE" | tee /tmp/d1
+T=$(now); match on; /usr/bin/log show --start "$T" --style compact --predicate 'process == "Backgrounds" AND eventMessage CONTAINS "Backgrounds:"' 2>/dev/null | tail -8 | cut -c1-220; shot 7-desktop; ls -l "$HOME/Library/Application Support/Backgrounds/Stills"; python3 /tmp/store.py desktops "$STORE" | tee /tmp/d1
 check 'grep -q Backgrounds/Stills /tmp/d1' 'macOS uses the still'
 check 'python3 /tmp/store.py show "$STORE" | grep Idle | grep -q Backgrounds.saver' 'screen saver still selected'
 match off; python3 /tmp/store.py desktops "$STORE" | tee /tmp/d2
