@@ -1,6 +1,7 @@
 #!/bin/bash
 # CI only (it changes the screen saver, and locks the Mac at the end): turns the screen saver on through the built
-# app, then checks it in macOS's own engine. PART (run side by side in CI): core, wallpapers, idle or lock.
+# app, then checks it in macOS's own engine. PART (run side by side in CI): core, wallpapers or lock.
+# Starting after the idle time can't be tested there: the CI Macs hold a "never sleep" assertion that also blocks it.
 set -u
 [ "${CI:-}" = true ] || { echo "CI only"; exit 1; }
 cd "$(dirname "$0")/.."
@@ -57,13 +58,21 @@ print("stop returned", unsafeBitCast(s, to: (@convention(c) () -> Int32).self)()
 EOF
 swiftc -o /tmp/stop /tmp/stop.swift
 engine() { open -a /System/Library/CoreServices/ScreenSaverEngine.app; }
+cat > /tmp/locked.swift <<'EOF'
+import CoreGraphics
+let d = CGSessionCopyCurrentDictionary() as? [String: Any]
+print(d?["CGSSessionScreenIsLocked"] ?? 0)
+EOF
+swiftc -o /tmp/locked /tmp/locked.swift
+locked() { [ "$(/tmp/locked)" = 1 ]; }
 gone() { for i in $(seq 1 25); do pgrep -f 'MacOS/legacyScreenSaver' >/dev/null || return 0; sleep 1; done; return 1; }
 
 shot() { screencapture -x "/tmp/$1.png"; sips -Z 900 -s format jpeg -s formatOptions 55 "/tmp/$1.png" --out "smoke/$1.jpg" >/dev/null && { echo "IMG $1"; base64 -b 4000 -i "smoke/$1.jpg" | sed "s/^/B64 /"; echo "END $1"; }; }
 
 echo "== turning it on in the app"
 mkdir -p "$(dirname "$CONFIG")"
-echo '{"settings": {"wallpaper": "Flow"}}' > "$CONFIG"
+W=Flow; [ "$PART" = lock ] && W=Room
+echo '{"settings": {"wallpaper": "'$W'"}}' > "$CONFIG"
 echo "before:"; python3 /tmp/store.py show "$STORE"; cp "$STORE" /tmp/before.plist
 turn on
 echo "after:"; python3 /tmp/store.py show "$STORE"
@@ -77,6 +86,7 @@ if [ "$PART" = core ]; then
 cat > /tmp/host.swift <<'EOF'
 import AppKit
 import ScreenSaver
+import WebKit
 setbuf(stdout, nil)
 let app = NSApplication.shared; app.setActivationPolicy(.accessory)
 let b = Bundle(path: NSHomeDirectory() + "/Library/Screen Savers/Backgrounds.saver")!
@@ -86,6 +96,10 @@ let f = NSScreen.main!.frame
 let v = cls.init(frame: NSRect(origin: .zero, size: f.size), isPreview: false)!
 let w = NSWindow(contentRect: f, styleMask: .borderless, backing: .buffered, defer: false)
 w.level = .screenSaver; w.contentView = v; w.orderFrontRegardless(); v.startAnimation()
+DispatchQueue.main.asyncAfter(deadline: .now() + 7) {
+    let js = "(function(){var c=document.querySelector('canvas'),g=c.getContext('webgl')||c.getContext('webgl2');if(!g)return 'no WebGL';var x=g.getExtension('WEBGL_debug_renderer_info');return [c.width+'x'+c.height,'lost '+g.isContextLost(),'error '+g.getError(),x&&g.getParameter(x.UNMASKED_RENDERER_WEBGL),'errors '+(window.__err||'')].join(', ')})()"
+    for case let w as WKWebView in v.subviews { w.evaluateJavaScript(js) { r, e in print("canvas: \(r ?? "-") \(e?.localizedDescription ?? "")") } }
+}
 DispatchQueue.main.asyncAfter(deadline: .now() + 14) { v.stopAnimation(); print("subviews after stop: \(v.subviews.count)"); exit(0) }
 app.run()
 EOF
@@ -100,7 +114,9 @@ check 'grep -q "subviews after stop: 0" smoke/host.txt' 'page removed when stopp
 
 echo "== real screen saver engine: Flow"
 T=$(now); engine; sleep 9; M=$(moves 4); shot 2-engine
-/tmp/stop; check 'gone' 'nothing left running after it is dismissed'
+/tmp/stop
+if locked; then echo "  --   this Mac locked itself, so the saver rightly keeps playing (shutdown not checked)"
+else check 'gone' 'nothing left running after it is dismissed'; fi
 L="$(saverlog "$T")"; echo "$L" | cut -c1-260; echo "moved: $M %"
 check 'echo "$L" | grep -Eq "Flow \| your settings \| [1-9][0-9]+ fps"' 'plays the wallpaper chosen in the app'
 check 'above "$M" 1' "Flow moves ($M % of the picture changed in 4 s)"
@@ -123,22 +139,12 @@ check 'python3 /tmp/store.py show "$STORE" | grep Idle | grep -q Backgrounds.sav
 fi
 pkill -x Backgrounds; sleep 1; open "$APP"; sleep 8      # a normal start, as after a login
 
-if [ "$PART" = idle ]; then
-echo "== starts by itself when the Mac is not used"
-defaults -currentHost write com.apple.screensaver idleTime -int 60
-echo "idle: $(ioreg -c IOHIDSystem | grep -m1 HIDIdleTime)"; pmset -g assertions | grep -E " 1$|pid"; pmset -g | grep displaysleep
-T=$(now); sleep 85; echo "idle: $(ioreg -c IOHIDSystem | grep -m1 HIDIdleTime)"; shot 4-idle
-/usr/bin/log show --start "$T" --info --style compact --predicate 'process == "loginwindow" AND eventMessage CONTAINS[c] "saver"' 2>/dev/null | cut -c1-240 | tail -25; L="$(saverlog "$T")"; echo "$L" | head -3 | cut -c1-200
-check 'echo "$L" | grep -q loading' 'started after 1 minute without input'
-/tmp/stop; gone; defaults -currentHost write com.apple.screensaver idleTime -int 1200
-fi
-
 if [ "$PART" = lock ]; then
 echo "== locking the Mac (last: it stays locked)"
 sed 's/SACScreenSaverStopNow/SACLockScreenImmediate/; s/stop returned/lock returned/' /tmp/stop.swift > /tmp/lock.swift
 swiftc -o /tmp/lock /tmp/lock.swift
 T=$(now); /tmp/lock; sleep 12; M=$(moves 4); shot 3-locked
-L="$(saverlog "$T")"; echo "$L" | cut -c1-260
+locked && echo 'locked: yes'; L="$(saverlog "$T")"; echo "$L" | cut -c1-260
 /usr/bin/log show --start "$T" --style compact --predicate 'process == "Backgrounds" AND eventMessage CONTAINS "Backgrounds:"' 2>/dev/null | tail -4
 check 'echo "$L" | grep -q loading' 'the app starts it as soon as the Mac is locked'
 check 'above "$M" 1' "the lock screen moves ($M % changed in 4 s)"

@@ -67,8 +67,15 @@ final class ScreenSaver: NSObject {
         DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in
             guard let self = self, self.locked, !self.running, CGDisplayIsAsleep(CGMainDisplayID()) == 0 else { return }
             NSLog("Backgrounds: locked, starting the screen saver")
-            self.launchEngine()
+            // A locked Mac ignores ScreenSaverEngine.app; the login window has its own call for this.
+            if let start = Self.loginCall("SACScreenSaverStartNow") { NSLog("Backgrounds: start returned \(start())") } else { self.launchEngine() }
         }
+    }
+
+    private static func loginCall(_ name: String) -> (@convention(c) () -> Int32)? {
+        guard let lib = dlopen("/System/Library/PrivateFrameworks/login.framework/Versions/Current/login", RTLD_NOW),
+              let f = dlsym(lib, name) else { return nil }
+        return unsafeBitCast(f, to: (@convention(c) () -> Int32).self)
     }
 
     // MARK: actions

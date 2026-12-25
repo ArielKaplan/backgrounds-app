@@ -16,10 +16,11 @@ private func say(_ format: String, _ args: CVarArg...) {
 /// everything here only *reads* the app's config and wallpapers folder; if that isn't possible, a copy of the
 /// built-in wallpapers inside the bundle is used.
 @objc(BackgroundsSaverView)
-final class BackgroundsSaverView: ScreenSaverView, WKNavigationDelegate {
+final class BackgroundsSaverView: ScreenSaverView, WKNavigationDelegate, WKScriptMessageHandler {
     private var webView: WKWebView?
     private var choice: Choice?
     private var triedFallback = false
+    private var reloads = 0
     private let label = NSTextField(labelWithString: "")
     private var probe: Timer?
     private var lastFrames = 0.0
@@ -56,7 +57,7 @@ final class BackgroundsSaverView: ScreenSaverView, WKNavigationDelegate {
     override func startAnimation() {
         super.startAnimation()
         guard webView == nil else { return }
-        triedFallback = false
+        triedFallback = false; reloads = 0
         // One turn later the view is in its window, so the right screen is known.
         DispatchQueue.main.async { [weak self] in
             guard let self = self, self.isAnimating, self.webView == nil else { return }
@@ -91,6 +92,7 @@ final class BackgroundsSaverView: ScreenSaverView, WKNavigationDelegate {
         guard let wv = webView else { return }
         webView = nil
         wv.navigationDelegate = nil
+        wv.configuration.userContentController.removeScriptMessageHandler(forName: "saver")
         wv.stopLoading()
         wv.removeFromSuperview()
         Self.running = max(0, Self.running - 1)
@@ -100,6 +102,7 @@ final class BackgroundsSaverView: ScreenSaverView, WKNavigationDelegate {
 
     private func load(_ c: Choice) {
         choice = c
+        webView?.configuration.userContentController.removeScriptMessageHandler(forName: "saver")
         webView?.removeFromSuperview()
         let cfg = WKWebViewConfiguration()
         cfg.websiteDataStore = .default()
@@ -108,6 +111,15 @@ final class BackgroundsSaverView: ScreenSaverView, WKNavigationDelegate {
         cfg.userContentController.addUserScript(WKUserScript(
             source: "window.__saverFrames=0;(function f(){window.__saverFrames++;requestAnimationFrame(f)})();",
             injectionTime: .atDocumentStart, forMainFrameOnly: true))
+        // Page errors go to the log. A lost graphics context would leave a frozen picture: start the page again.
+        cfg.userContentController.addUserScript(WKUserScript(source: """
+            (function(){var say=function(k,t){try{webkit.messageHandlers.saver.postMessage([k,String(t)])}catch(e){}},n=0;
+            addEventListener('error',function(e){if(n++<5)say('error',e.message)});
+            addEventListener('unhandledrejection',function(e){if(n++<5)say('error',e.reason)});
+            addEventListener('webglcontextcreationerror',function(e){say('error','WebGL: '+e.statusMessage)},true);
+            addEventListener('webglcontextlost',function(){say('lost','graphics context lost')},true)})();
+            """, injectionTime: .atDocumentStart, forMainFrameOnly: true))
+        cfg.userContentController.add(self, name: "saver")
         let wv = WKWebView(frame: bounds, configuration: cfg)
         wv.autoresizingMask = [.width, .height]
         wv.navigationDelegate = self
@@ -125,6 +137,16 @@ final class BackgroundsSaverView: ScreenSaverView, WKNavigationDelegate {
         say("loading %@ (%@)", url.absoluteString, c.source)
         wv.loadFileURL(url, allowingReadAccessTo: c.root)
         showLabel()
+    }
+
+    func userContentController(_ ucc: WKUserContentController, didReceive message: WKScriptMessage) {
+        guard let m = message.body as? [String], m.count == 2, message.webView === webView else { return }
+        say("page %@: %@", m[0], m[1])
+        guard m[0] == "lost", reloads < 5 else { return }
+        reloads += 1
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in
+            if let self = self, self.webView != nil, let c = self.choice { self.load(c) }
+        }
     }
 
     private func useFallback(_ why: String) {
