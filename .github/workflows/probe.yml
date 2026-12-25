@@ -1,0 +1,49 @@
+name: Graphics probe (temporary)
+on: { push: { paths: ['.github/workflows/probe.yml'] } }
+jobs:
+  probe:
+    strategy: { fail-fast: false, matrix: { os: [macos-26, macos-15] } }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          cat > /tmp/p.swift <<'EOF'
+          import AppKit
+          import WebKit
+          setbuf(stdout, nil)
+          let app = NSApplication.shared; app.setActivationPolicy(.accessory)
+          let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 800, height: 600), styleMask: .borderless, backing: .buffered, defer: false)
+          w.level = .screenSaver
+          let cwd = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
+          let read = "(function(){var c=document.querySelector('canvas'),g=c.getContext('webgl')||c.getContext('webgl2');if(!g)return 'none';if(window.DRAW)DRAW();else if(window.frame||typeof frame=='function'){try{gl.drawArrays(gl.TRIANGLES,0,3)}catch(e){}}var o=[];[.1,.3,.5,.7,.9].forEach(function(f){var p=new Uint8Array(4);g.readPixels(c.width/2|0,c.height*f|0,1,1,g.RGBA,g.UNSIGNED_BYTE,p);o.push([].join.call(p,'/'))});var x=g.getSupportedExtensions();return c.width+'x'+c.height+' '+o.join(' ')+' err '+g.getError()})()"
+          let red = "<body style='margin:0'><canvas width=800 height=600></canvas><script>var g=document.querySelector('canvas').getContext('webgl');var n=0;function DRAW(){n++;g.clearColor(n%2,.3,.3,1);g.clear(g.COLOR_BUFFER_BIT)};(function f(){DRAW();requestAnimationFrame(f)})()</script>"
+          let src = try! String(contentsOf: cwd.appendingPathComponent("Wallpaper - Flow/index.html"), encoding: .utf8)
+          func v(_ a: String, _ b: String) -> String { precondition(src.contains(a), a); return src.replacingOccurrences(of: a, with: b) }
+          let pages: [(String, String)] = [("red", red), ("flow", src),
+            ("flow-gradient-only", v("k < 5", "k < 0")), ("flow-no-grain", v("col += (hash(", "col += 0.0 * (hash(")),
+            ("flow-no-folds", v("shade += 0.045", "shade += 0.0")), ("flow-one-ribbon", v("k < 5", "k < 1")),
+            ("flow-default-power", v(", powerPreference: 'low-power'", "")),
+            ("flow-early-t", v("Math.random() * 600000", "0"))]
+          var i = 0
+          func next() {
+            guard i < pages.count else { exit(0) }
+            let (n, html) = pages[i]; i += 1
+            let wv = WKWebView(frame: w.contentView!.bounds); w.contentView = wv; w.orderFrontRegardless()
+            wv.loadHTMLString(html, baseURL: nil)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 4) {
+              let p = Process(); p.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture"); p.arguments = ["-x", "/tmp/s-\(n).png"]; try? p.run(); p.waitUntilExit()
+              wv.evaluateJavaScript(read) { r, e in print("PROBE \(n): \(r ?? "-") \(e?.localizedDescription ?? "")"); next() }
+            }
+          }
+          next(); app.run()
+          EOF
+          swiftc -o /tmp/p /tmp/p.swift && /tmp/p
+          python3 -m venv /tmp/v && /tmp/v/bin/pip install -q pillow
+          /tmp/v/bin/python - <<'PY'
+          import glob
+          from PIL import Image
+          for f in sorted(glob.glob('/tmp/s-*.png')):
+              im = Image.open(f).convert('RGB'); W, H = im.size
+              print('SCREEN', f, im.size, [im.getpixel((int(W * .15), int(H * y))) for y in (.6, .7, .8, .9)])
+          PY
