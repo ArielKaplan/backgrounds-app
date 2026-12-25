@@ -1421,8 +1421,13 @@ function drawLighting(A, t) {
   if (world.lamp > 0.02) {
     glow(L.lampX - 6, d.y - 12, 34, '#ffc070', world.lamp * 0.55 * dark);
     // light cone onto the desk
-    ctx.globalAlpha = world.lamp * 0.22 * dark; ctx.fillStyle = '#ffd890';
-    ctx.beginPath(); ctx.moveTo(L.lampX - 10, d.y - 15); ctx.lineTo(L.lampX - 3, d.y - 15); ctx.lineTo(L.lampX + 4, d.y); ctx.lineTo(L.lampX - 22, d.y); ctx.fill();
+    // soft edges, fading downwards, and a warm pool where it lands
+    ctx.fillStyle = '#ffd890';
+    for (let y = d.y - 15; y < d.y; y++) {
+      const k = (y - d.y + 15) / 15, x0 = lerp(L.lampX - 10, L.lampX - 24, k), x1 = lerp(L.lampX - 3, L.lampX + 6, k);
+      for (let e = 0; e < 4; e++) { ctx.globalAlpha = world.lamp * dark * 0.075 * (1 - k * 0.45); ctx.fillRect(Math.round(x0 + e), Math.round(y), Math.round(x1 - x0 - e * 2), 1); }
+    }
+    for (let e = 0; e < 3; e++) { ctx.globalAlpha = world.lamp * dark * 0.14; ctx.fillRect(Math.round(L.lampX - 26 + e * 4), Math.round(d.y), 34 - e * 8, 1); }
   }
   if (world.power) glow(L.mon.x, L.mon.y - 18, 28, '#7aa8ff', 0.3 * dark);
   // the window glows into the room a little
@@ -1504,8 +1509,16 @@ function populate() {
   const c = new Cat({ x: L.bed.x, y: FY, plat: L.floorP, pose: 'sleep' });
   world.ents.push(c);
 }
+// Crisp pixels: every art pixel covers a whole number of screen pixels (uneven ones look blurry or wobbly on Retina),
+// so the row count is nudged a little to fit the screen exactly.
+function fitPixels() {
+  const d = window.devicePixelRatio || 1, ih = Math.max(1, innerHeight) * d, s = Math.max(1, Math.round(ih / ROWS));
+  canvas.style.width = Math.ceil(Math.max(1, innerWidth) * d / s) * s / d + 'px';
+  canvas.style.height = Math.ceil(ih / s) * s / d + 'px';
+  return [Math.max(120, Math.ceil(innerWidth * d / s)), Math.ceil(ih / s)];
+}
 function resize() {
-  H = ROWS; W = Math.round((ROWS * innerWidth) / innerHeight);
+  [W, H] = fitPixels();
   canvas.width = W; canvas.height = H;
   ctx.imageSmoothingEnabled = false;
   layout();

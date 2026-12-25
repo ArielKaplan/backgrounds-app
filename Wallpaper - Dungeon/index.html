@@ -1672,7 +1672,7 @@ function startRun(n) {
 function loadFloor(n, fresh) {
   const keep = hero ? { hp: hero.hp, coins: hero.coins, wep: hero.wep, maxHp: hero.maxHp } : null, hadDog = !!dog;
   world.ents = []; world.shots = []; world.parts = []; world.fx = [];
-  FOG_PAT.length = 0;
+  FOG_PAT.length = 0; darkRock = null;
   genFloor(n);
   buildPropSprites();
   Object.assign(flow, { state: 'explore', busy: false, stairs: null, boss: null, combat: null, idleT: 0 });
@@ -1791,12 +1791,41 @@ function drawDynamicTiles() {
   for (const tq of map.torches) {
     if (tq.room && tq.room.fog > 0.5) continue;
     const f = Math.floor(world.t * 10 + tq.x) % 3;
-    ctx.globalAlpha = 0.14 + 0.04 * Math.sin(world.t * 9 + tq.x);
-    ctx.fillStyle = th.torch[1];
-    ctx.beginPath(); ctx.arc(tq.x, tq.y + 6, 13, 0, 6.283); ctx.fill();
-    ctx.globalAlpha = 1;
+    glowPool(tq.x, tq.y + 7, 34, th.torch[1], 0.42 + 0.05 * Math.sin(world.t * 9 + tq.x) + 0.03 * Math.sin(world.t * 23 + tq.x * 2));
     px(tq.x, tq.y - 1, th.torch[2]); px(tq.x, tq.y - 2 - (f === 0 ? 1 : 0), th.torch[1]); px(tq.x + (f === 2 ? 1 : f === 1 ? -1 : 0), tq.y - 3, th.torch[0]);
   }
+}
+// a soft pool of light in a few pixel-art steps (dithered between them), added on top of the floor
+const poolCache = new Map();
+function glowPool(x, y, r, col, a) {
+  const key = r + col;
+  let c = poolCache.get(key);
+  if (!c) {
+    c = mk(r * 2 + 1, r * 2 + 1); const g = c.getContext('2d'); g.fillStyle = col;
+    for (let j = 0; j <= r * 2; j++) for (let i = 0; i <= r * 2; i++) {
+      const d = Math.hypot(i - r, (j - r) * 1.15) / r; if (d >= 1) continue;
+      g.globalAlpha = Math.floor((1 - d) * (1 - d) * 8 + bayer(i, j)) / 8; g.fillRect(i, j, 1, 1);
+    }
+    poolCache.set(key, c);
+  }
+  ctx.globalCompositeOperation = 'lighter'; ctx.globalAlpha = a;
+  ctx.drawImage(c, Math.round(x) - r, Math.round(y) - r);
+  ctx.globalAlpha = 1; ctx.globalCompositeOperation = 'source-over';
+}
+// rooms not explored yet: barely visible old masonry instead of a flat black hole
+let darkRock = null;
+function darkRockPattern() {
+  if (!darkRock) {
+    const m = mk(32, 32), g = m.getContext('2d');
+    g.fillStyle = map.theme.bg; g.fillRect(0, 0, 32, 32); g.fillStyle = map.theme.edge;
+    for (let r = 0; r < 4; r++) for (let k = 0; k < 2; k++) {
+      const x = k * 16 + (r % 2) * 8, y = r * 8;
+      g.globalAlpha = 0.05 + 0.05 * hash(k, r, 7); g.fillRect(x % 32, y, 15, 7); if (x % 32 > 17) g.fillRect(0, y, x % 32 - 17, 7);
+      g.globalAlpha = 0.09; g.fillRect(x % 32, y, 15, 1);
+    }
+    darkRock = ctx.createPattern(m, 'repeat');
+  }
+  return darkRock;
 }
 const FOG_PAT = [];
 function fogPattern(lvl) {
@@ -1813,7 +1842,7 @@ function drawFog() {
     if (R.fog <= 0) continue;
     const lvl = Math.round(R.fog * 8);
     if (!lvl) continue;
-    ctx.fillStyle = fogPattern(lvl);
+    ctx.fillStyle = lvl === 8 ? darkRockPattern() : fogPattern(lvl);
     ctx.fillRect(map.OX + (R.x0 - 1) * T, map.OY + (R.y0 - 1) * T, (map.IW + 2) * T, (map.IH + 2) * T);
     if (R.fog > 0.9 && R.type === 'boss' && Math.floor(world.t * 1.5) % 2) text('!', R.cx - 1, R.cy - 2, '#ff4a4a', 1, null);
   }
@@ -1890,12 +1919,19 @@ function render(dt) {
   if (world.flash > 0.01) { ctx.globalAlpha = world.flash * 0.5; rect(0, 0, W, H, world.flashCol); ctx.globalAlpha = 1; }
   if (DEBUG) text(`${flow.state} ents:${world.ents.length} shots:${world.shots.length}`, 2, H - 7, '#7aff7a');
 }
+// Crisp pixels: every art pixel covers a whole number of screen pixels (uneven ones look blurry or wobbly on Retina),
+// so the row count is nudged a little to fit the screen exactly.
+function fitPixels() {
+  const d = window.devicePixelRatio || 1, ih = Math.max(1, innerHeight) * d, s = Math.max(1, Math.round(ih / ROWS));
+  canvas.style.width = Math.ceil(Math.max(1, innerWidth) * d / s) * s / d + 'px';
+  canvas.style.height = Math.ceil(ih / s) * s / d + 'px';
+  return [Math.max(120, Math.ceil(innerWidth * d / s)), Math.ceil(ih / s)];
+}
 function resize() {
-  H = ROWS;
-  W = Math.round((ROWS * innerWidth) / innerHeight);
+  [W, H] = fitPixels();
   canvas.width = W; canvas.height = H;
   ctx.imageSmoothingEnabled = false;
-  FOG_PAT.length = 0;
+  FOG_PAT.length = 0; darkRock = null;
   layout();
   startRun(START_FLOOR);
 }

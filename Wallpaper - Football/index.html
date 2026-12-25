@@ -1356,7 +1356,7 @@ function drawWeatherFront() {
     for (let k = 0; k < 6; k++) {
       const lx = yx(k * 24 + 0) - cam.x;
       if (lx < -80 || lx > W + 80) continue;
-      ctx.globalAlpha = 0.07; ctx.fillStyle = '#fff4d0'; ctx.beginPath(); ctx.ellipse(lx, yy(FIELD_W / 2), 70, 60, 0, 0, 6.283); ctx.fill();
+      for (let q = 0; q < 7; q++) { ctx.globalAlpha = 0.02; ctx.fillStyle = '#fff4d0'; ctx.beginPath(); ctx.ellipse(lx, yy(FIELD_W / 2), 94 - q * 11, 78 - q * 9, 0, 0, 6.283); ctx.fill(); }   // soft-edged pools
       ctx.globalAlpha = 0.9; ctx.fillStyle = '#fffbe8'; ctx.fillRect(Math.round(lx) - 4, HUDH + 1, 9, 3);
     }
     ctx.globalAlpha = 1; ctx.globalCompositeOperation = 'source-over';
@@ -1595,7 +1595,10 @@ function drawHUD() {
   if (!A) return;
   const box = (t, s, x, side) => {
     rect(x, 1, 36, HUDH - 3, t.c1); rect(x, 1, 36, 1, shade(t.c1, 1.3));
-    text(t.ab, x + 2, 3, t.c2, INK); const sc = String(s); text(sc, x + 34 - textW(sc), 3, '#ffffff', INK);
+    // pick a colour that stands out from the jersey; a dark drop shadow only helps light letters
+    const lum = c => { const v = hexRgb(c); return v[0] * 0.3 + v[1] * 0.59 + v[2] * 0.11; }, light = lum(t.c1) > 140;
+    const ink = Math.abs(lum(t.c1) - lum(t.c2)) > 85 ? t.c2 : light ? '#1a1e28' : '#ffffff', sh = lum(ink) > 140 ? INK : null;
+    text(t.ab, x + 2, 3, ink, sh); const sc = String(s); text(sc, x + 34 - textW(sc), 3, light ? '#1a1e28' : '#ffffff', light ? null : INK);
     if (G.poss === side && !G.over) { rect(x + 37, 5, 3, 2, BALL_BROWN); px(x + 38, 5, '#f0e8d0'); }
   };
   box(A, G.score[0], 2, 0); box(B, G.score[1], 44, 1);
@@ -1675,9 +1678,16 @@ function render(dt) {
   if (world.flash > 0.01) { ctx.globalAlpha = world.flash * 0.5; rect(0, 0, W, H, '#ffffff'); ctx.globalAlpha = 1; }
   if (DEBUG) text(`${G.phase} ${S.call || ''} ${ball.state} ents:${onField.length} parts:${world.parts.length}`, 2, H - 7, '#7aff7a', INK);
 }
+// Crisp pixels: every art pixel covers a whole number of screen pixels (uneven ones look blurry or wobbly on Retina),
+// so the row count is nudged a little to fit the screen exactly.
+function fitPixels() {
+  const d = window.devicePixelRatio || 1, ih = Math.max(1, innerHeight) * d, s = Math.max(1, Math.round(ih / ROWS));
+  canvas.style.width = Math.ceil(Math.max(1, innerWidth) * d / s) * s / d + 'px';
+  canvas.style.height = Math.ceil(ih / s) * s / d + 'px';
+  return [Math.max(120, Math.ceil(innerWidth * d / s)), Math.ceil(ih / s)];
+}
 function resize() {
-  H = ROWS;
-  W = Math.round((ROWS * innerWidth) / innerHeight);
+  [W, H] = fitPixels();
   FY = H - Math.round(FIELD_W * PYY) - 9;
   canvas.width = W; canvas.height = H;
   ctx.imageSmoothingEnabled = false;

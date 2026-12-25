@@ -677,6 +677,7 @@ function drawMarble(m) {
   if (m.kind === 'ghost') { ctx.globalAlpha = 0.55 + Math.sin(world.t * 5) * 0.2; disc(x, y, r + 0.5, '#e8f4ff'); ctx.globalAlpha = 1; glowAt(x, y, 10, '#a8d8ff', 0.8, true); return; }
   if (m.kind === 'giant') { disc(x, y + 1, r, '#3a3a44'); disc(x, y, r, '#8a8a98'); disc(x - 1, y - 1, r - 1.5, '#b8b8c8'); px(x - 2, y - 2, '#ffffff'); px(x - 1, y - 3, '#f0f0ff'); return; }
   const [c, l] = m.kind === 'gold' ? ['#e8b020', '#fff4a0'] : world.party > 0 ? [`hsl(${(world.t * 200 + m.spin * 30) % 360},90%,55%)`, '#ffffff'] : m.col;
+  if (!(m.seg && m.seg.type === 'funnel')) { ctx.globalAlpha = 0.28; disc(x + 2, y + 3, r, '#0c0608'); ctx.globalAlpha = 1; }   // shadow on the wall behind
   disc(x, y, r, INK); disc(x, y, r - 0.5, c);
   // swirl inside the glass, turning as it rolls
   const sa = m.spin; px(x + Math.cos(sa) * (r - 1), y + Math.sin(sa) * (r - 1) * 0.8, l);
@@ -1240,8 +1241,16 @@ function drawCat() {
   if (c.paw > 0.01) drawSpr(spr('paw', catPawSpr), c.pawX, c.pawY, 1);
 }
 // ---------------------------------------------------------------- setup + main loop
+// Crisp pixels: every art pixel covers a whole number of screen pixels (uneven ones look blurry or wobbly on Retina),
+// so the row count is nudged a little to fit the screen exactly.
+function fitPixels() {
+  const d = window.devicePixelRatio || 1, ih = Math.max(1, innerHeight) * d, s = Math.max(1, Math.round(ih / ROWS));
+  canvas.style.width = Math.ceil(Math.max(1, innerWidth) * d / s) * s / d + 'px';
+  canvas.style.height = Math.ceil(ih / s) * s / d + 'px';
+  return [Math.max(120, Math.ceil(innerWidth * d / s)), Math.ceil(ih / s)];
+}
 function resize() {
-  H = ROWS; W = Math.max(120, Math.round((ROWS * innerWidth) / Math.max(1, innerHeight)));
+  [W, H] = fitPixels();
   canvas.width = W; canvas.height = H;
   mainCtx.imageSmoothingEnabled = false;
   layout();

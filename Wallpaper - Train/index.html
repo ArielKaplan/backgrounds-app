@@ -1257,6 +1257,11 @@ function render() {
     // lit windows cut through the dark
     for (const [x, y, pax, wx, wy] of train.windows || []) { if (tunnelCovers(x)) continue; rect(x - 2, y - 4, 5, 8, '#ffd88a'); drawPassenger(pax, wx, wy, world.t); }
   }
+  if (world.night > 0.3) {   // light from the windows sliding over the ballast beside the train
+    ctx.globalCompositeOperation = 'lighter'; ctx.fillStyle = '#ffb850';
+    for (const [x] of train.windows || []) { if (tunnelCovers(x)) continue; for (let k = 0; k < 9; k++) { ctx.globalAlpha = world.night * 0.13 * (1 - k / 9); ctx.fillRect(Math.round(x - 3 - k * 0.7), RY + 5 + k, Math.round(7 + k * 1.4), 1); } }
+    ctx.globalAlpha = 1; ctx.globalCompositeOperation = 'source-over';
+  }
   for (const [x, y] of train.windows || []) glowAt(x, y, 10, '#ffc860', 0.35);
   flushGlows();
   if (world.dusk > 0.05 && world.night < 0.9) { ctx.globalCompositeOperation = 'soft-light'; ctx.globalAlpha = world.dusk * 0.4; rect(0, 0, W, H, '#ff9a5a'); ctx.globalAlpha = 1; ctx.globalCompositeOperation = 'source-over'; }
@@ -1270,8 +1275,16 @@ function drawRainbow(f) {
   for (const [i, c] of cols.entries()) { ctx.strokeStyle = c; ctx.lineWidth = 2; ctx.beginPath(); ctx.arc(cx, cy, R - i * 2, Math.PI, TAU); ctx.stroke(); }
   ctx.globalAlpha = 1;
 }
+// Crisp pixels: every art pixel covers a whole number of screen pixels (uneven ones look blurry or wobbly on Retina),
+// so the row count is nudged a little to fit the screen exactly.
+function fitPixels() {
+  const d = window.devicePixelRatio || 1, ih = Math.max(1, innerHeight) * d, s = Math.max(1, Math.round(ih / ROWS));
+  canvas.style.width = Math.ceil(Math.max(1, innerWidth) * d / s) * s / d + 'px';
+  canvas.style.height = Math.ceil(ih / s) * s / d + 'px';
+  return [Math.max(120, Math.ceil(innerWidth * d / s)), Math.ceil(ih / s)];
+}
 function resize() {
-  H = ROWS; W = Math.round((ROWS * innerWidth) / innerHeight);
+  [W, H] = fitPixels();
   canvas.width = W; canvas.height = H;
   ctx.imageSmoothingEnabled = false;
   RY = H - 34;

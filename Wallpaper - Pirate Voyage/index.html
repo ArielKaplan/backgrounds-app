@@ -265,7 +265,7 @@ function drawSails(f) {
         let c = t > 0.3 + Math.sin(k * Math.PI) * 0.2 ? SD : S;
         if (SAIL === 'striped' && Math.floor((xx + hw) / 4) % 2) c = t > 0.35 ? '#a8342c' : SS;
         if (Math.abs(xx - hw * 0.1) < 0.6 && k > 0.1 && k < 0.9) c = SD;
-        ctx.fillStyle = c; ctx.fillRect(Math.round(x + xx + bulge * (1 - Math.abs(t))), y, 1, 1);
+        ctx.fillStyle = c; ctx.fillRect(Math.round(x + xx + bulge * (1 - Math.abs(t))), y, xx < hw - 1 ? 2 : 1, 1);   // 2 px wide: the billow stretches the cloth, 1 px left holes
       }
       ctx.fillStyle = INK; ctx.fillRect(Math.round(x - hw + bulge * 0), y, 1, 1); ctx.fillRect(Math.round(x + hw + bulge * 0), y, 1, 1);
     }
@@ -276,7 +276,7 @@ function drawSails(f) {
   // skull on the main course
   if (SAIL !== 'striped') { const c = SAIL === 'black' ? '#f0ece0' : '#2a2226'; const x = MAST.main + 2, y = 46; ellipse(x, y, 4, 3.5, c); rect(x - 2, y + 3, 5, 2, c); px(x - 2, y, SAIL === 'black' ? '#2a2428' : S); px(x + 2, y, SAIL === 'black' ? '#2a2428' : S); line(x - 7, y + 7, x + 7, y + 11, c); line(x + 7, y + 7, x - 7, y + 11, c); }
   // mizzen gaff sail (trapezoid, fore-and-aft)
-  for (let y = 30; y < CASTLE - 4; y++) { const k = (y - 30) / (CASTLE - 34), x0 = MAST.mizzen + 1, x1 = MAST.mizzen - 3 - k * 20; for (let x = x1; x <= x0; x++) px(x + Math.sin(k * Math.PI) * b * 0.5, y, x < x1 + 2 ? SD : S); px(x1 - 1, y, INK); }
+  for (let y = 30; y < CASTLE - 4; y++) { const k = (y - 30) / (CASTLE - 34), x0 = MAST.mizzen + 1, x1 = MAST.mizzen - 3 - k * 20; for (let x = Math.floor(x1); x <= x0; x++) px(x + Math.sin(k * Math.PI) * b * 0.5, y, x < x1 + 2 ? SD : S); px(x1 - 1, y, INK); }
   // jib (triangle from the bowsprit to the foremast)
   for (let y = 20; y < DECK - 8; y++) { const k = (y - 20) / (DECK - 28), x0 = MAST.fore + 3 + k * 4, x1 = MAST.fore + 6 + k * 38; for (let x = x0; x <= x1; x++) px(x - Math.sin(k * Math.PI) * b * 0.3, y, x > x1 - 3 ? SD : S); px(x1 + 1, y, INK); }
 }
@@ -493,6 +493,13 @@ function drawSea(front) {
     const src = world.night > 0.5 ? world.moonXY : world.sunXY;
     if (src) for (let y = HOR + 1; y < WL; y += 1) { if (hash2(y, Math.floor(world.t * 5)) < 0.55) continue; const k = (y - HOR) / (WL - HOR), w = 1 + k * 8; ctx.globalAlpha = 0.5 * (1 - k * 0.5); rect(src[0] - w / 2 + Math.sin(y * 1.3 + world.t * 2) * (1 + k * 4), y, w * rand(0.3, 1), 1, world.night > 0.5 ? '#f0ecd0' : '#fff4d0'); ctx.globalAlpha = 1; }
   } else {
+    // the hull's broken reflection on the water
+    for (let y = WL + 3; y < Math.min(H, WL + 26); y++) {
+      const k = (y - WL) / 26, a = shipXY(12, DECK + 22)[0], b = shipXY(134, DECK + 22)[0], wob = Math.sin(y * 1.1 + world.t * 2.2) * (1 + k * 5);
+      if (hash2(y, Math.floor(world.t * 4)) < k * 0.7) continue;
+      ctx.globalAlpha = 0.34 * (1 - k); ctx.fillStyle = n > 0.5 ? '#050a18' : '#2a1c20'; ctx.fillRect(Math.round(a + k * 16 + wob), y, Math.round(b - a - k * 32), 1);
+    }
+    ctx.globalAlpha = 1;
     // the waterline in front of the hull: a wavy edge with foam
     const foam = glow > 0 ? '#80ffd0' : '#f0f8ff';
     for (let sx = 4; sx < 142; sx++) {
@@ -931,8 +938,16 @@ function render() {
 function ring2(cx, cy, rx, ry, c) { for (let a = 0; a < TAU; a += 0.3) px(cx + Math.cos(a) * rx, cy + Math.sin(a) * ry, c); }
 
 // ---------------------------------------------------------------- setup + main loop
+// Crisp pixels: every art pixel covers a whole number of screen pixels (uneven ones look blurry or wobbly on Retina),
+// so the row count is nudged a little to fit the screen exactly.
+function fitPixels() {
+  const d = window.devicePixelRatio || 1, ih = Math.max(1, innerHeight) * d, s = Math.max(1, Math.round(ih / ROWS));
+  canvas.style.width = Math.ceil(Math.max(1, innerWidth) * d / s) * s / d + 'px';
+  canvas.style.height = Math.ceil(ih / s) * s / d + 'px';
+  return [Math.max(120, Math.ceil(innerWidth * d / s)), Math.ceil(ih / s)];
+}
 function resize() {
-  H = ROWS; W = Math.max(120, Math.round((ROWS * innerWidth) / Math.max(1, innerHeight)));
+  [W, H] = fitPixels();
   canvas.width = W; canvas.height = H;
   mainCtx.imageSmoothingEnabled = false;
   layout();

@@ -1375,7 +1375,20 @@ function drawSurface() {
     const y = SURF + Math.round(Math.sin(x * 0.12 + world.t * 1.6) * 1 + Math.sin(x * 0.05 - world.t) * 0.8);
     px(x, y, '#ffffff'); px(x, y + 1, '#9ae8f8');
   }
-  // caustic sparkles on the sand
+  // caustics: a net of light rippling over the sand
+  if (!scene.caustics) scene.caustics = Array.from({ length: 24 }, (_, n) => {
+    const c = mk(96, 48), g = c.getContext('2d'), a = (n / 24) * 6.2832, K = 6.2832 / 96, J = 6.2832 / 48; g.fillStyle = '#fff8d8';
+    for (let y = 0; y < 48; y++) for (let x = 0; x < 96; x++) {
+      const u = x * K, v = y * J, w = Math.sin(u * 4 + 1.6 * Math.sin(v * 2 + a) + a) + Math.sin(v * 3 + 1.4 * Math.sin(u * 3 - a)) + Math.sin(u * 3 - v * 2 + 1.2 * Math.sin(u * 2 + a) - a);
+      const e = Math.abs(w); if (e < 0.34) { g.globalAlpha = e < 0.15 ? 1 : 0.45; g.fillRect(x, y, 1, 1); }
+    }
+    return c;
+  });
+  { const c = scene.caustics[Math.floor(world.t * 7) % 24];
+    ctx.save(); ctx.beginPath(); ctx.rect(0, SAND + 3, W, H - SAND); ctx.clip(); ctx.globalAlpha = 0.2;
+    for (let y = SAND + 3; y < H; y += 48) for (let x = 0; x < W; x += 96) ctx.drawImage(c, x, y);
+    ctx.restore(); }
+  // sparkles on top
   for (let i = 0; i < W / 10; i++) {
     const x = (i * 37.3 + Math.sin(world.t * 0.4 + i) * 6) % W, y = SAND + 2 + ((i * 13) % Math.max(1, H - SAND - 4));
     if (Math.sin(world.t * 1.3 + i * 2.1) > 0.6) { ctx.globalAlpha = 0.5; rect(x, y, 3, 1, '#fffbe0'); ctx.globalAlpha = 1; }
@@ -1413,9 +1426,16 @@ function render(dt) {
   if (world.flash > 0.01) { ctx.globalAlpha = world.flash * 0.5; rect(0, 0, W, H, '#ffffff'); ctx.globalAlpha = 1; }
   if (DEBUG) { ctx.fillStyle = '#fff'; ctx.font = '8px monospace'; ctx.fillText(`${director.name || '-'}  ents:${world.ents.length} parts:${world.parts.length}`, 3, 9); }
 }
+// Crisp pixels: every art pixel covers a whole number of screen pixels (uneven ones look blurry or wobbly on Retina),
+// so the row count is nudged a little to fit the screen exactly.
+function fitPixels() {
+  const d = window.devicePixelRatio || 1, ih = Math.max(1, innerHeight) * d, s = Math.max(1, Math.round(ih / ROWS));
+  canvas.style.width = Math.ceil(Math.max(1, innerWidth) * d / s) * s / d + 'px';
+  canvas.style.height = Math.ceil(ih / s) * s / d + 'px';
+  return [Math.max(120, Math.ceil(innerWidth * d / s)), Math.ceil(ih / s)];
+}
 function resize() {
-  H = ROWS;
-  W = Math.round((ROWS * innerWidth) / innerHeight);
+  [W, H] = fitPixels();
   SURF = 8;
   SAND = Math.round(H * 0.82);
   canvas.width = W; canvas.height = H;

@@ -332,31 +332,35 @@ function buildLandscape() {
     for (let x = 0; x < dw; x++) {
       let ok = true;
       for (let k = 1; k <= R && ok; k++) if (L.h[Math.max(0, x - k)] < L.h[x] || L.h[Math.min(dw - 1, x + k)] < L.h[x]) ok = false;
-      if (ok && (!peaks.length || x - peaks[peaks.length - 1].x > R)) peaks.push({ x, y: L.h[x], sl: srandr(-0.35, 0.35), ph: srandr(0, 100) });
+      if (ok && (!peaks.length || x - peaks[peaks.length - 1].x > R)) peaks.push({ x, y: L.h[x], sl: srandr(-0.75, 0.75), ph: srandr(0, 100) });
     }
     L.peaks = peaks;
   }
-  const spineX = (p, y) => p.x + (y - p.y) * p.sl + (vn((y / DPR) * 0.04 + p.ph) - 0.5) * 10 * DPR;
+  const spineX = (p, y) => p.x + (y - p.y) * p.sl + ((vn((y / DPR) * 0.022 + p.ph) - 0.5) * 34 + (vn((y / DPR) * 0.11 + p.ph) - 0.5) * 7) * DPR;
   for (const L of layers) {
     const sl0 = srandr(0, 50), P = L.peaks;
+    for (const p of P) { p.sx = new Float32Array(hy + 2); for (let y = 0; y <= hy + 1; y++) p.sx[y] = spineX(p, y); }
     let pi = 0;
     for (let x = 0; x < dw; x++) {
       while (pi < P.length && P[pi].x <= x) pi++;
-      const pl = P[pi - 1], pr = P[pi];
       const t0 = Math.max(0, Math.floor(L.h[x]));
       const span = hy - L.h[x];
       const xs = x / DPR;
       const snowline = L.line + (vn2(xs * 0.015, sl0) - 0.5) * 0.35;
       for (let y = t0; y <= hy + 1; y++) {
         const ys = y / DPR, depth = (y - L.h[x]) / DPR, rel = (y - L.h[x]) / Math.max(1, span);
-        const dl = pl ? x - spineX(pl, y) : 1e9, dr = pr ? spineX(pr, y) - x : 1e9;
+        // nearest spine on either side at this height (they slant, so it isn't always the nearest peak above)
+        let dl = 1e9, dr = 1e9;
+        for (let q = Math.max(0, pi - 4); q < Math.min(P.length, pi + 4); q++) { const v = x - P[q].sx[y]; if (v >= 0) { if (v < dl) dl = v; } else if (-v < dr) dr = -v; }
         const westFace = dr < dl;                        // closer to the right-hand peak: its west face
         const litFace = moonSide < 0 ? westFace : !westFace;
-        const edge = clamp(Math.abs(dl - dr) / (4 * DPR), 0, 1);   // soft gully line
+        const edge = clamp(Math.abs(dl - dr) / (15 * DPR), 0, 1);   // soft gully line
         const spineEdge = Math.min(Math.abs(dl), Math.abs(dr)) < 1.2 * DPR;
         const broad = vn2(xs * 0.03 + sl0, ys * 0.03);
         let lit = litFace ? 0.82 : 0.26;
         lit = lerp(0.54, lit, edge) + (broad - 0.5) * 0.25 - rel * 0.2;
+        // smaller ridges and gullies running down the face, so it isn't one flat slab
+        lit += (vn2((xs + ys * 0.55) * 0.075 + sl0, ys * 0.02) - 0.5) * 0.42 + (vn2((xs - ys * 0.4) * 0.19, ys * 0.05 + sl0) - 0.5) * 0.22;
         let snow = rel < snowline + (broad - 0.5) * 0.12;
         const rib = spineEdge && rel > 0.08 && vn2(xs * 0.2, ys * 0.08) > 0.45;   // dark rock ribs along the spines
         let c;
@@ -1124,7 +1128,7 @@ function drawHud() {
 function resize() {
   DPR = window.devicePixelRatio || 1;
   W = innerWidth; H = innerHeight;
-  RS = QUALITY === 'high' ? DPR : QUALITY === 'low' ? 0.5 : Math.min(DPR, 1) * 0.75;
+  RS = QUALITY === 'high' ? DPR : QUALITY === 'low' ? 0.5 : Math.min(DPR, 1.25) * 0.8;
   cv.width = Math.round(W * RS); cv.height = Math.round(H * RS);
   ov.width = Math.round(W * DPR); ov.height = Math.round(H * DPR);
   gl.viewport(0, 0, cv.width, cv.height);

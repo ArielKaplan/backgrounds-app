@@ -3,6 +3,18 @@
 Release notes for Backgrounds. The section for a version is shown in the app when that update is offered,
 so write it for users. Add a new section at the top before tagging a release.
 
+## 1.3.0
+A polish pass over every wallpaper.
+- Earth: much sharper. The map and city lights have twice the detail, live clouds load in 4K, coastlines and cloud edges are crisper, and Medium quality now uses full Retina sharpness on most screens (use Low if you'd rather save power).
+- City: water with depth, shore foam and boat wakes, drifting cloud shadows, calmer building walls and softer street lamps.
+- Pixel-art wallpapers now line up exactly with your screen's pixels, so they look evenly crisp (Ant Farm keeps its old size, so your colony is safe).
+- Aurora: a sharper sky and more natural mountains. Flow: cleaner edges, silky folds and soft shadows.
+- Space: smoother nebulas and fuller planet rings. Dungeon: warm flickering torchlight and old masonry in the dark.
+- Meadow and Sheep: wind rippling through the grass and passing cloud shadows. Dino Valley gets cloud shadows too.
+- Aquarium: light rippling over the sand. Zen Garden: clouds mirrored in the pond. Room: a softer desk lamp.
+- Pirate Voyage: fixed holes in the sails, and the ship is reflected in the sea. Ski Mountain: better peaks, readable signs and glinting snow.
+- Football: readable scoreboard for every team and softer floodlights. Train: window light on the track at night. Marble Machine: marbles cast shadows.
+
 ## 1.2.1
 - Ski Mountain: the chairlift now runs all night (it used to stop after 21:00, leaving skiers stuck on the chairs), and the slope is floodlit whenever it's dark.
 

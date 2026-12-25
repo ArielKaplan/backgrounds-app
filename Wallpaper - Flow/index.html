@@ -36,7 +36,7 @@ const params = new URLSearchParams(location.hash.slice(1).includes('=') ? locati
 const name = params.get('palette') || location.hash.slice(1).split('&')[0] || 'sequoia';
 const palette = PALETTES[name] || PALETTES.sequoia;
 const SPEED = parseFloat(params.get('speed')) || 1;   // 0.5 = slower, 2 = faster
-const SCALE = 0.5;   // render at half resolution — soft shapes don't need more, saves GPU
+const SCALE = 0.75;   // of full resolution: keeps the glassy edges clean on Retina, still light on the GPU
 const FPS = 30;
 
 const canvas = document.getElementById('c');
@@ -72,10 +72,16 @@ void main() {
       + 0.015 * sin(x * 5.3 + t * 0.11 + i * 2.3);
 
     float d = uv.y - y;
-    float fill = smoothstep(0.006, -0.006, d);
+    float px = 1.2 / r.y;
+    float fill = smoothstep(px, -px, d);
     float shade = 0.62 + 0.45 * exp(d * 7.0);          // brighter near the crest
-    col = mix(col, lc * shade, fill * 0.92);
-    col += lc * 0.35 * exp(-abs(d) * 90.0);           // soft glassy edge highlight
+    // silky folds running along the ribbon, strongest just under the crest
+    float folds = sin(d * 46.0 + x * 1.7 + 2.2 * sin(x * 0.9 + t * 0.05 + i) + i * 2.0);
+    shade += 0.045 * folds * exp(d * 5.0) * smoothstep(0.0, -0.04, d);
+    // the ribbon in front casts a soft shadow on the one behind it
+    col *= 1.0 - 0.22 * exp(-max(d, 0.0) * 26.0) * (1.0 - fill);
+    col = mix(col, lc * shade, fill * 0.95);
+    col += lc * (0.24 * exp(-abs(d) * 90.0) + 0.30 * exp(-abs(d) * 420.0));           // soft glassy edge highlight
   }
 
   // Gentle vignette + film grain to prevent color banding

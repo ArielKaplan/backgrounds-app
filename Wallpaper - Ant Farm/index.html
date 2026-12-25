@@ -1079,7 +1079,7 @@ function render() {
     for (const f of sky.flies) { const a = Math.max(0, Math.sin(f.t * 2.5 + f.ph)); if (a > 0.1) { ctx.globalAlpha = a; px(f.x, f.y, '#e8ff7a'); ctx.globalAlpha = a * 0.3; px(f.x - 1, f.y, '#e8ff7a'); px(f.x + 1, f.y, '#e8ff7a'); px(f.x, f.y - 1, '#e8ff7a'); px(f.x, f.y + 1, '#e8ff7a'); ctx.globalAlpha = 1; } }
   }
   // the glass: a faint diagonal sheen
-  ctx.globalAlpha = 0.03; ctx.fillStyle = '#ffffff';
+  ctx.globalAlpha = 0.01 + 0.02 * world.day; ctx.fillStyle = '#ffffff';   // barely there at night, or it reads as sunbeams
   for (let k = 0; k < 3; k++) { const x0 = W * (0.15 + k * 0.08); for (let y = 0; y < H; y++) ctx.fillRect(Math.round(x0 + y * 0.6), y, k === 1 ? 6 : 2, 1); }
   ctx.globalAlpha = 1;
   ctx.restore();

@@ -228,7 +228,16 @@ function buildChunk(cx, cy) {
   const R = (x, y, w, h, col) => { g.fillStyle = col; g.fillRect(Math.round(x), Math.round(y), Math.round(w), Math.round(h)); };
   // water everywhere, then land
   R(ox, oy, CH, CH, COL.water);
-  for (let y = oy; y < oy + CH; y += 2) for (let x = ox; x < ox + CH; x += 3) if (hash(x, y, 3) < 0.06) R(x, y, 2, 1, COL.water2);
+  // shallows by the shore, deeper blue mid-river, with broken swell lines
+  const deep = ['#3c7a9e', '#33709a', '#2c6492', COL.water, '#26527f', '#224a76'];
+  for (let x = ox; x < ox + CH; x++) {
+    const dist = x < 0 ? -12 - x : x - LAND_W - 12; if (dist < 0) continue;
+    for (let y = oy; y < oy + CH; y++) {
+      const q = dist / 15 + Math.sin(y * 0.05 + x * 0.03) * 0.35 + Math.sin(y * 0.017) * 0.4 + hash(x, y, 5) * 0.8;
+      R(x, y, 1, 1, deep[clamp(Math.floor(q), 0, 5)]);
+    }
+  }
+  for (let y = oy; y < oy + CH; y += 2) for (let x = ox; x < ox + CH; x += 5) { const q = hash(x, y, 3); if (q < 0.10) R(x + q * 30, y, 2 + q * 30, 1, q < 0.05 ? COL.water2 : '#1f4670'); }
   R(-12, 0, LAND_W + 24, LAND_H, COL.walk);                       // esplanades
   for (let y = 0; y < LAND_H; y += 2) { R(-12, y, 1, 1, '#6a6a70'); R(LAND_W + 11, y, 1, 1, '#6a6a70'); }
   R(0, 0, LAND_W, LAND_H, COL.road);
@@ -431,16 +440,16 @@ function buildLotGfx(L) {
     const edge = [];
     for (let x = 0; x < w; x++) { edge.push([x, 0, x]); if (h > 1) edge.push([x, h - 1, x]); }
     for (let y = 1; y < h - 1; y++) { edge.push([0, y, y]); if (w > 1) edge.push([w - 1, y, y]); }
-    const slice = kind => {
+    const slice = (kind, ph = 0) => {   // ph shifts the window columns by one
       const c = mk(w, h), g = c.getContext('2d');
       if (kind !== 'lit') { g.fillStyle = wall; g.fillRect(0, 0, w, h); }
-      for (const [x, y, k] of edge) {
-        const corner = (x === 0 || x === w - 1) && (y === 0 || y === h - 1);
+      for (const [x, y, k0] of edge) {
+        const corner = (x === 0 || x === w - 1) && (y === 0 || y === h - 1), side = L.style !== 'glass' && y > 0 && y < h - 1, k = side ? k0 : k0 + ph;
         let col = null;
         if (kind === 'slab') col = shade(wall, face(x, y) * 0.84);
-        else if (kind === 'win') col = corner ? shade(wall, face(x, y)) : k % 2 ? (L.style === 'glass' ? shade(P.win[0], face(x, y) * 0.95) : P.win[0]) : L.style === 'glass' ? shade(P.win[1], face(x, y) * 1.25) : shade(wall, face(x, y));
+        else if (kind === 'win') col = corner ? shade(wall, face(x, y)) : side ? (k % 4 === 2 ? mixHex(P.win[0], wall, 0.72) : shade(wall, face(x, y))) : k % 2 ? (L.style === 'glass' ? shade(P.win[0], face(x, y) * 0.95) : mixHex(P.win[0], wall, 0.22)) : L.style === 'glass' ? shade(P.win[1], face(x, y) * 1.25) : shade(wall, face(x, y));
         else if (kind === 'shop') col = corner ? shade(wall, 0.8) : AWNINGS[Math.floor(hash(L.x + Math.floor(k / 4), L.y + y, 3) * AWNINGS.length)];
-        else if (kind === 'lit') col = !corner && k % 2 && R() < P.lit ? (R() < 0.8 ? '#ffd88a' : '#fff4d0') : null;
+        else if (kind === 'lit') col = !corner && (side ? k % 4 === 2 : k % 2) && hash(L.x + (k >> 1), L.y + y, 31) < P.lit ? (hash(L.x + (k >> 1), L.y + y, 32) < 0.8 ? '#ffd88a' : '#fff4d0') : null;
         if (col) { g.fillStyle = col; g.fillRect(x, y, 1, 1); }
       }
       return c;
@@ -453,7 +462,7 @@ function buildLotGfx(L) {
       RR(cx - 5, cy - 5, 11, 11, '#4a4a52'); RR(cx - 4, cy - 4, 9, 9, '#5a5a62');
       for (const [a, b] of [[-2, -2], [-2, -1], [-2, 0], [-2, 1], [-2, 2], [2, -2], [2, -1], [2, 0], [2, 1], [2, 2], [-1, 0], [0, 0], [1, 0]]) RR(cx + a, cy + b, 1, 1, '#f0f0e8');
     }
-    return { win: slice('win'), slab: slice('slab'), shop: slice('shop'), lit: slice('lit'), roof };
+    return { win: slice('win'), slab: slice('slab'), shop: slice('shop'), lit: slice('lit'), win2: slice('win', 1), lit2: slice('lit', 1), roof };
   });
 }
 const LIT = [];
@@ -490,9 +499,10 @@ function paintLot(L, night, kx, ky) {
     for (let z = z0; z < T.h; z++) {
       const x = ox(z), y = oy(z);
       if (z < T.h - 1 && ox(z + 1) === x && oy(z + 1) === y) continue;   // this floor is completely hidden by the one above
-      const img = ti === 0 && z < 2 && L.shop ? G.shop : z % 3 === 0 ? G.slab : G.win;
+      const odd = L.style !== 'glass' && (x & 1);   // keeps window columns straight as the building leans (else they turn into a checkerboard)
+      const win = odd ? G.win2 : G.win, img = ti === 0 && z < 2 && L.shop ? G.shop : z % 3 === 0 ? G.slab : win;
       ctx.drawImage(img, bx + x, by + y);
-      if (night && img === G.win && z % 3 === 1) LIT.push(G.lit, bx + x, by + y);   // light up one floor band in three
+      if (night && img === win && z % 3 === 1) LIT.push(odd ? G.lit2 : G.lit, bx + x, by + y);   // light up one floor band in three
     }
     ctx.drawImage(G.roof, bx + ox(T.h), by + oy(T.h));
     z0 = T.h;
@@ -1813,6 +1823,26 @@ function runDirector(dt) {
 // ---------------------------------------------------------------- dynamic scenery
 function drawWater(v) {
   if (v.x0 > -12 && v.x1 < LAND_W + 12) return;
+  // foam lapping at the sea walls
+  for (const [wall, dir] of [[-13, -1], [LAND_W + 12, 1]]) {
+    if (wall < v.x0 - 4 || wall > v.x1 + 4) continue;
+    for (let y = Math.max(0, Math.floor(v.y0)); y < Math.min(LAND_H, v.y1); y++) {
+      const s = Math.sin(y * 0.21 + world.t * 1.1) + Math.sin(y * 0.077 - world.t * 0.7) * 0.8;
+      if (s > -0.2) { ctx.fillStyle = s > 0.9 ? '#d4ecf4' : '#8ab8d0'; ctx.fillRect(wall + dir * (s > 1.2 ? 1 : 0), y, 1, 1); }
+    }
+  }
+  // spreading wakes behind the boats
+  for (const b of life.boats) {
+    if (b.kind === 'kayak') continue;
+    const d = Math.sign(b.vy) || 1, L = b.kind === 'ferry' || b.kind === 'yacht' ? 34 : 20;
+    for (let k = 0; k < L; k++) {
+      const y = Math.round(b.y - d * (9 + k)), w = 2 + k * 0.22, a = 1 - k / L;
+      ctx.fillStyle = '#c8e4f0'; ctx.globalAlpha = a * 0.55;
+      if ((k + Math.floor(world.t * 6)) % 4) { ctx.fillRect(Math.round(b.x - w), y, 1, 1); ctx.fillRect(Math.round(b.x + w), y, 1, 1); }
+      if (k < 9) { ctx.globalAlpha = a * 0.3; ctx.fillRect(Math.round(b.x - 1), y, 3, 1); }
+    }
+  }
+  ctx.globalAlpha = 1;
   for (let k = 0; k < 90; k++) {
     const x = Math.floor(hash(k, 1, 1) * (WX1 - WX0)) + WX0, y = Math.floor(((hash(k, 2, 2) * LAND_H) + world.t * (4 + hash(k, 3) * 4)) % LAND_H);
     if ((x > -14 && x < LAND_W + 14) || x < v.x0 || x > v.x1 || y < v.y0 || y > v.y1) continue;
@@ -1903,6 +1933,7 @@ function render() {
   drawCity(v);
   drawPlazaBoards();
   drawCranes();
+  drawCloudShadows(v);
   drawFx('front');
   drawLife('air');
   drawParts(p => p.air && !p.glow);
@@ -1923,6 +1954,31 @@ function render() {
   drawHUD();
   ctx.setTransform(1, 0, 0, 1, 0, 0);
 }
+// a few big clouds drift over the city; only their soft shadows are visible from up here
+let cloudShade = null;
+function drawCloudShadows(v) {
+  const k = 1 - clamp(world.dark * 2.2, 0, 1); if (k < 0.02) return;
+  if (!cloudShade) {
+    cloudShade = mk(180, 110); const g = cloudShade.getContext('2d'); g.fillStyle = '#0a1430';
+    for (let y = 0; y < 110; y++) for (let x = 0; x < 180; x++) {
+      const a = x / 90 - 1, b = y / 55 - 1, e = 1 - Math.hypot(a, b) + Math.sin(a * 7 + b * 2) * 0.09 + Math.sin(b * 9 - a * 3) * 0.08 + Math.sin(a * 15 + b * 11) * 0.03;
+      if (e > 0.1) { g.globalAlpha = e > 0.3 ? 1 : e > 0.2 ? 0.66 : 0.33; g.fillRect(x, y, 1, 1); }
+    }
+  }
+  const GX = 420, GY = 330, ox = world.t * 5, oy = world.t * 2;   // one cloud per cell of a drifting grid
+  ctx.globalAlpha = 0.15 * k;
+  for (let j = Math.floor((v.y0 - oy - 110) / GY); j <= Math.floor((v.y1 - oy) / GY); j++) for (let i = Math.floor((v.x0 - ox - 180) / GX); i <= Math.floor((v.x1 - ox) / GX); i++) {
+    ctx.drawImage(cloudShade, Math.round(i * GX + ox + hash(i, j, 21) * (GX - 180)), Math.round(j * GY + oy + hash(i, j, 22) * (GY - 110)));
+  }
+  ctx.globalAlpha = 1;
+}
+// street lamps throw a soft round pool, brightest in the middle
+const lampPools = new Map();
+function lampPool(c, r) {
+  let s = lampPools.get(c + r);
+  if (!s) { s = mk(r * 2 + 1, r * 2 + 1); const g = s.getContext('2d'); g.fillStyle = c; for (let y = 0; y <= r * 2; y++) for (let x = 0; x <= r * 2; x++) { const d = Math.hypot(x - r, y - r) / (r + 0.5); if (d < 1) { g.globalAlpha = (1 - d) * (1 - d); g.fillRect(x, y, 1, 1); } } lampPools.set(c + r, s); }
+  return s;
+}
 function drawNightLights(v) {
   const a = clamp((world.dark - 0.35) / 0.5, 0, 1);
   if (a <= 0) return;
@@ -1936,7 +1992,7 @@ function drawNightLights(v) {
       if (l.blink && Math.floor(world.t + l.x) % 2) continue;
       ctx.fillStyle = l.c;
       if (l.r > 3) {
-        ctx.globalAlpha = a * (l.street ? 0.045 : 0.07); ctx.beginPath(); ctx.arc(l.x, l.y, l.r * 0.6, 0, 6.283); ctx.fill();
+        const R = l.street ? 11 : l.r + 3; ctx.globalAlpha = a * (l.street ? 0.15 : 0.26); ctx.drawImage(lampPool(l.c, R), Math.round(l.x) - R, Math.round(l.y) - R);
       }
       ctx.globalAlpha = a * 0.9; ctx.fillRect(Math.round(l.x), Math.round(l.y), 1, 1);
     }
@@ -1961,10 +2017,11 @@ function drawHUD() {
 const M = 2, renderOrigin = { x: 0, y: 0 };
 let SCX = 1, SCY = 1;
 function resize() {
-  VH = ROWS;
-  VW = Math.round((ROWS * innerWidth) / innerHeight);
+  // every art pixel covers a whole number of screen pixels, so nothing looks uneven on Retina
+  const d = window.devicePixelRatio || 1, s = Math.max(1, Math.round(innerHeight * d / ROWS));
+  VH = Math.max(1, Math.ceil(innerHeight * d / s)); VW = Math.max(1, Math.ceil(innerWidth * d / s));
   canvas.width = VW + 2 * M; canvas.height = VH + 2 * M;
-  SCX = innerWidth / VW; SCY = innerHeight / VH;
+  SCX = SCY = s / d;
   canvas.style.width = ((VW + 2 * M) * SCX) + 'px';
   canvas.style.height = ((VH + 2 * M) * SCY) + 'px';
   ctx.imageSmoothingEnabled = false;

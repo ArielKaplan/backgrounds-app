@@ -147,7 +147,7 @@ function buildBackdrop() {
       const lvl = Math.floor(d * pal0.length + dth - 0.5);
       if (lvl >= 0) {
         const i = Math.min(pal0.length - 1, lvl);
-        const q = Math.round((m[1] / (m[0] + m[1] + 1e-6)) * 4) / 4;
+        const q = clamp(Math.floor((m[1] / (m[0] + m[1] + 1e-6)) * 8 + bayer(x + 2, y + 1)), 0, 8) / 8;   // dithered, so the two clouds blend without a seam
         col = pal0[i].map((v, k) => Math.round(v + (pal1[i][k] - v) * q));
       }
       const o = (y * W + x) * 4;
@@ -173,9 +173,11 @@ function renderPlanet() {
   c.clearRect(0, 0, cw, ch);
   const P = (x, y, col) => { c.fillStyle = col; c.fillRect(x, y, 1, 1); };
   const ring = front => {
-    for (let a = 0; a < 900; a++) {
-      const t = (a / 900) * Math.PI * 2;
-      for (const [col, rr] of [['#d9c2a0', 1.55], ['#9c8466', 1.72], ['#c9b08a', 1.88]]) {
+    const n = Math.ceil(r * 14);
+    for (let a = 0; a < n; a++) {
+      const t = (a / n) * Math.PI * 2;
+      // broad banded rings with a dark gap between them
+      for (const [col, rr] of [['#6e5a48', 1.40], ['#9c8466', 1.46], ['#c9b08a', 1.52], ['#d9c2a0', 1.58], ['#e8d6b4', 1.64], ['#b89e7a', 1.70], ['#c9b08a', 1.84], ['#9c8466', 1.90]]) {
         const rx = Math.cos(t) * r * rr, ry = Math.sin(t) * r * rr * 0.28;
         if ((ry > 0) !== front) continue;
         P(Math.round(cx + rx * 0.97 - ry * 0.25), Math.round(cy + ry + rx * 0.18), col);
@@ -1416,9 +1418,16 @@ function render(dt) {
     ctx.fillText(`${director.name || '-'}  ships:${world.ships.length} rocks:${world.rocks.length} parts:${world.parts.length}`, 3, 9);
   }
 }
+// Crisp pixels: every art pixel covers a whole number of screen pixels (uneven ones look blurry or wobbly on Retina),
+// so the row count is nudged a little to fit the screen exactly.
+function fitPixels() {
+  const d = window.devicePixelRatio || 1, ih = Math.max(1, innerHeight) * d, s = Math.max(1, Math.round(ih / ROWS));
+  canvas.style.width = Math.ceil(Math.max(1, innerWidth) * d / s) * s / d + 'px';
+  canvas.style.height = Math.ceil(ih / s) * s / d + 'px';
+  return [Math.max(120, Math.ceil(innerWidth * d / s)), Math.ceil(ih / s)];
+}
 function resize() {
-  H = ROWS;
-  W = Math.round((ROWS * innerWidth) / innerHeight);
+  [W, H] = fitPixels();
   canvas.width = W; canvas.height = H;
   ctx.imageSmoothingEnabled = false;
   planet.r = Math.round(H * 0.085);

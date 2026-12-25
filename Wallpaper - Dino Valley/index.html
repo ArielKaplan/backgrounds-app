@@ -1074,6 +1074,7 @@ function render() {
   ellipse(VX, world.craterY, 3 + lv * 2, 1.2, lv > 0.5 ? '#ffd060' : '#e0602a');
   glowAt(VX, world.craterY, 14 + lv * 30, '#ff7030', 0.35 + lv * 0.5, lv > 0.5);
   drawLakeAndFalls();
+  cloudShadows(HOR + 2, H, (1 - world.night) * (1 - world.cloud));
   // skyfliers first, then ground y-sorted
   for (const a of world.ents) if (a.layer === 'sky' && !a.dead) { a.draw(); if (a.fish) { px(a.x + a.f * 12, a.y + 2, '#c0d8e0'); px(a.x + a.f * 13, a.y + 2, '#a8c0c8'); } }
   for (const a of world.ents) if (a.layer === 'lake' && !a.dead) drawPlesio(a);
@@ -1125,8 +1126,35 @@ function drawPlesio(a) {
 }
 
 // ---------------------------------------------------------------- setup + main loop
+// soft shadows of passing clouds, sliding over the ground
+let shadeSpr = null;
+function cloudShadows(y0, y1, k) {
+  if (k < 0.02) return;
+  if (!shadeSpr) shadeSpr = [0, 1, 2].map(i => {
+    const w = 110 + i * 34, h = 22 + i * 5, c = mk(w, h), g = c.getContext('2d'); g.fillStyle = '#0c1c3c';
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+      const u = (x / w - 0.5) * 2, v = (y / h - 0.5) * 2, e = 1 - Math.hypot(u, v) + Math.sin(u * 9 + i * 2) * 0.10 + Math.sin(u * 17 + v * 3 + i) * 0.05;
+      if (e > 0.12) { g.globalAlpha = e > 0.34 ? 1 : 0.5; g.fillRect(x, y, 1, 1); }
+    }
+    return c;
+  });
+  ctx.save(); ctx.beginPath(); ctx.rect(0, y0, W, y1 - y0); ctx.clip(); ctx.globalAlpha = 0.11 * k;
+  shadeSpr.forEach((c, i) => {
+    const span = W + c.width * 2, x = ((i * 0.37 * span + world.t * (3.2 + i * 0.5)) % span) - c.width;
+    ctx.drawImage(c, Math.round(x), Math.round(y0 + (y1 - y0) * (0.08 + i * 0.3)));
+  });
+  ctx.restore();
+}
+// Crisp pixels: every art pixel covers a whole number of screen pixels (uneven ones look blurry or wobbly on Retina),
+// so the row count is nudged a little to fit the screen exactly.
+function fitPixels() {
+  const d = window.devicePixelRatio || 1, ih = Math.max(1, innerHeight) * d, s = Math.max(1, Math.round(ih / ROWS));
+  canvas.style.width = Math.ceil(Math.max(1, innerWidth) * d / s) * s / d + 'px';
+  canvas.style.height = Math.ceil(ih / s) * s / d + 'px';
+  return [Math.max(120, Math.ceil(innerWidth * d / s)), Math.ceil(ih / s)];
+}
 function resize() {
-  H = ROWS; W = Math.max(120, Math.round((ROWS * innerWidth) / Math.max(1, innerHeight)));
+  [W, H] = fitPixels();
   canvas.width = W; canvas.height = H;
   mainCtx.imageSmoothingEnabled = false;
   layout();

@@ -306,8 +306,16 @@ function bakeBackground() {
     // far peaks
     for (const [c, sc, amp, base, seed, snow] of [['#b8c8e4', 0.18, H * 0.34, H * 0.46, 2.2, 0.55], ['#98acd0', 0.12, H * 0.26, H * 0.5, 5.3, 0.45]]) {
       for (let x = 0; x < W; x++) {
-        const n = fbm(x / (W * sc) + seed), top = base - amp * Math.pow(n, 1.4);
-        for (let y = Math.round(top); y < H * 0.62; y++) { const k = (y - top) / amp; let col = k < snow * (0.6 + vnoise(x * 0.3) * 0.5) ? (hash2(x, y) < 0.5 && (x % 7 < 3) ? '#dfe8f6' : '#f4f8fc') : c; if (k > 0.1 && hash2(x * 3, y) < 0.03) col = mixHex(c, '#6a7aa0', 0.3); rect(x, y, 1, 1, col); }
+        const at = q => base - amp * Math.pow(fbm(q / (W * sc) + seed), 1.4), top = at(x);
+        for (let y = Math.round(top); y < H * 0.62; y++) {
+          // light comes from the right: follow the ridge line down along a slanted gully to decide lit or shaded side
+          const k = (y - top) / amp, q = x + (y - top) * 0.45 + (vnoise(y * 0.12 + seed * 9) - 0.5) * 5, slope = at(q + 4) - at(q - 4);
+          const lit = slope + (hash2(x, y) - 0.5) * 0.9 > 0;
+          const snowEdge = snow * (0.75 + vnoise(x * 0.22 + seed) * 0.6);
+          let col = k < snowEdge ? (lit ? '#fafcff' : '#cfdcf0') : lit ? mixHex(c, '#ffffff', 0.18) : c;
+          if (k > snowEdge && hash2(x * 3, y) < 0.05) col = mixHex(c, '#6a7aa0', 0.3);
+          rect(x, y, 1, 1, col);
+        }
       }
     }
     // the ski mountain itself: a big snowfield from the top right
@@ -352,7 +360,7 @@ function bakeBackground() {
     for (let i = 0; i < 12; i++) { const h = Math.round(Math.max(0, Math.sin(i / 11 * Math.PI * 0.62) * 6)); rect(kx - 6 + i, ky - h, 1, h + 1, i > 9 ? '#b8cae4' : i > 6 ? '#e4ecf8' : '#f8fbff'); px(kx - 6 + i, ky - h - 1, '#9ab4d8'); }
     rect(kx + 4, ky - 6, 2, 1, '#3a7ae8');
     rect(kx - 22, ky - 3, 12, 1, '#c8c8d4'); rect(kx - 22, ky - 2, 12, 2, '#e8403a'); rect(kx - 22, ky, 1, 1, '#6a6a78'); rect(kx - 11, ky, 1, 1, '#6a6a78');
-    rect(kx - 14, ky - 16, 1, 14, '#3a3a4a'); rect(kx - 14, ky - 16, 18, 6, '#e84a3a'); text('PARK', kx - 13, ky - 15.5, '#ffffff');
+    rect(kx - 14, ky - 16, 1, 14, '#3a3a4a'); { const sx = Math.round(kx) - 14, sy = Math.round(ky) - 17; rect(sx, sy, 19, 7, '#e84a3a'); text('PARK', sx + 2, sy + 1, '#ffffff'); }
   });
   frontCanvas = mk(W, H);
   withCtx(frontCanvas, () => { for (let i = 0; i < W / 24; i++) { const x = rand(0, W); if (x > LODGE.x - 4 && x < LODGE.x + LODGE.w + 20) continue; pine(Math.round(x), Math.round(H + rand(2, 6)), randi(14, 22)); } });
@@ -392,7 +400,7 @@ function lodge() {
   rect(x + w, y - 5, 16, 2, '#8a5a3a'); for (let i = 0; i < 16; i += 4) rect(x + w + i, y - 3, 1, 3, '#6a4028');
   rect(x + w + 2, y - 9, 5, 1, '#e84a3a'); rect(x + w + 4, y - 9, 1, 4, '#6a4028');
   // sign
-  rect(x + w * 0.2, y - 30, 20, 6, '#6a4028'); text('LODGE', x + w * 0.2 + 1, y - 29.5, '#f4e8c8');
+  { const sx = Math.round(x + w * 0.2), sy = Math.round(y) - 32; rect(sx, sy, 23, 9, '#4a2a1a'); rect(sx + 1, sy + 1, 21, 7, '#6a4028'); text('LODGE', sx + 2, sy + 2, '#f4e8c8'); }
   // chimney
   rect(x + w - 10, y - 40, 4, 10, '#8a8a92'); rect(x + w - 11, y - 41, 6, 1, '#f4f8fc');
   world.chimney = [x + w - 8, y - 42];
@@ -789,6 +797,9 @@ function render() {
   if (world.shake > 0.01) ctx.translate(Math.round(rand(-1, 1) * world.shake * 3), Math.round(rand(-1, 1) * world.shake * 2));
   drawSky();
   ctx.drawImage(bgCanvas, 0, 0);
+  cloudShadows(H * 0.5, H, (1 - world.night) * (1 - world.cloud) * 0.8);
+  // sun glinting off the snow
+  if (world.night < 0.4 && world.cloud < 0.5) for (let i = 0; i < W / 9; i++) { const s = Math.sin(world.t * 1.7 + i * 2.4); if (s > 0.86) { const x = (i * 61.7) % W, y = H * 0.55 + ((i * 37.9) % (H * 0.43)); px(x, y, '#ffffff'); if (s > 0.96) { px(x - 1, y, '#e8f4ff'); px(x + 1, y, '#e8f4ff'); px(x, y - 1, '#e8f4ff'); px(x, y + 1, '#e8f4ff'); } } }
   // slalom gates, gear, snowmen
   if (world.gates) for (const g of world.gates) { const [x, y] = pist(g.t, g.u); rect(x, y - 7, 1, 7, g.col); rect(x + 1, y - 7, 3, 3, g.col); }
   // lift cable + chairs
@@ -863,8 +874,35 @@ function drawGroomer(x, y) {
 }
 
 // ---------------------------------------------------------------- setup + main loop
+// soft shadows of passing clouds, sliding over the ground
+let shadeSpr = null;
+function cloudShadows(y0, y1, k) {
+  if (k < 0.02) return;
+  if (!shadeSpr) shadeSpr = [0, 1, 2].map(i => {
+    const w = 110 + i * 34, h = 22 + i * 5, c = mk(w, h), g = c.getContext('2d'); g.fillStyle = '#0c1c3c';
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+      const u = (x / w - 0.5) * 2, v = (y / h - 0.5) * 2, e = 1 - Math.hypot(u, v) + Math.sin(u * 9 + i * 2) * 0.10 + Math.sin(u * 17 + v * 3 + i) * 0.05;
+      if (e > 0.12) { g.globalAlpha = e > 0.34 ? 1 : 0.5; g.fillRect(x, y, 1, 1); }
+    }
+    return c;
+  });
+  ctx.save(); ctx.beginPath(); ctx.rect(0, y0, W, y1 - y0); ctx.clip(); ctx.globalAlpha = 0.11 * k;
+  shadeSpr.forEach((c, i) => {
+    const span = W + c.width * 2, x = ((i * 0.37 * span + world.t * (3.2 + i * 0.5)) % span) - c.width;
+    ctx.drawImage(c, Math.round(x), Math.round(y0 + (y1 - y0) * (0.08 + i * 0.3)));
+  });
+  ctx.restore();
+}
+// Crisp pixels: every art pixel covers a whole number of screen pixels (uneven ones look blurry or wobbly on Retina),
+// so the row count is nudged a little to fit the screen exactly.
+function fitPixels() {
+  const d = window.devicePixelRatio || 1, ih = Math.max(1, innerHeight) * d, s = Math.max(1, Math.round(ih / ROWS));
+  canvas.style.width = Math.ceil(Math.max(1, innerWidth) * d / s) * s / d + 'px';
+  canvas.style.height = Math.ceil(ih / s) * s / d + 'px';
+  return [Math.max(120, Math.ceil(innerWidth * d / s)), Math.ceil(ih / s)];
+}
 function resize() {
-  H = ROWS; W = Math.max(120, Math.round((ROWS * innerWidth) / Math.max(1, innerHeight)));
+  [W, H] = fitPixels();
   canvas.width = W; canvas.height = H;
   mainCtx.imageSmoothingEnabled = false;
   layout();
