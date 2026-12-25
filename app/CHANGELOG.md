@@ -3,6 +3,13 @@
 Release notes for Backgrounds. The section for a version is shown in the app when that update is offered,
 so write it for users. Add a new section at the top before tagging a release.
 
+## 1.4.0
+New places to go in three wallpapers. Pick them in each wallpaper's settings; what you have now stays the default.
+- Room: four new rooms besides the city study. A mountain cabin with a crackling fire, a seaside cottage with a lighthouse, a garden conservatory full of plants, and a tatami room with a moon window onto Mount Fuji. Each has its own furniture, lamps and view, with your real weather and seasons outside, and the cat is at home in all of them.
+- Aquarium: five wild ecosystems besides the fish tank. Coral reef, kelp forest, deep-sea vents, under the polar ice and a mangrove lagoon, each with its own animals and surprises.
+- Flow: five new palettes. Blossom, Ember, Matcha, Lavender and Neon.
+- Room: the city study has richer wood, books and shadows, evening light now falls properly on the window frame and the cat, and the furniture fits in tall, narrow windows.
+
 ## 1.3.0
 A polish pass over every wallpaper.
 - Earth: much sharper. The map and city lights have twice the detail, live clouds load in 4K, coastlines and cloud edges are crisper, and Medium quality now uses full Retina sharpness on most screens (use Low if you'd rather save power).

@@ -9,7 +9,7 @@
  "name": "Flow",
  "description": "Smooth flowing colour ribbons (macOS-style).",
  "params": [
-  {"key": "palette", "label": "Palette", "type": "select", "default": "sequoia", "options": [["sequoia", "Sequoia"], ["sonoma", "Sonoma"], ["dusk", "Dusk"], ["ocean", "Ocean"], ["aurora", "Aurora"], ["mono", "Mono"]]},
+  {"key": "palette", "label": "Palette", "type": "select", "default": "sequoia", "options": [["sequoia", "Sequoia"], ["sonoma", "Sonoma"], ["dusk", "Dusk"], ["ocean", "Ocean"], ["aurora", "Aurora"], ["mono", "Mono"], ["blossom", "Blossom"], ["ember", "Ember"], ["matcha", "Matcha"], ["lavender", "Lavender"], ["neon", "Neon"]]},
   {"key": "speed", "label": "Speed", "type": "range", "min": 0.1, "max": 3, "step": 0.1, "default": 1}
  ]
 }
@@ -31,6 +31,11 @@ const PALETTES = {
   ocean:   ['#021526', '#3fa7d6', '#0b4f8a', '#1f7fb8', '#7fd1e8'],
   aurora:  ['#050b1a', '#1a3a4a', '#1bbf8a', '#3a7bd5', '#b36ae2'],
   mono:    ['#0c0c0e', '#5a5a64', '#2a2a30', '#44444c', '#8a8a94'],
+  blossom: ['#8fb8de', '#ffe3e0', '#f48fb4', '#ee6f92', '#ffc9ad'],
+  ember:   ['#0d0709', '#7a1f1a', '#4a0f1c', '#c2341d', '#ffab3d'],
+  matcha:  ['#10261d', '#dfe5b0', '#2f6b45', '#86ad4f', '#f4e6a2'],
+  lavender:['#2b2a5c', '#f6cfd8', '#6f63b8', '#a98bdc', '#f5c4e8'],
+  neon:    ['#07031a', '#3b0f6b', '#1f2bd6', '#e01fa0', '#25e6e0'],
 };
 const params = new URLSearchParams(location.hash.slice(1).includes('=') ? location.hash.slice(1) : '');
 const name = params.get('palette') || location.hash.slice(1).split('&')[0] || 'sequoia';
