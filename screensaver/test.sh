@@ -61,11 +61,6 @@ now = datetime.datetime.now()
 idle = {'Content': {'Choices': [{'Configuration': plistlib.dumps({'module': {'relative': url}}, fmt=plistlib.FMT_BINARY),
                                  'Files': [], 'Provider': 'com.apple.wallpaper.choice.screen-saver'}], 'Shuffle': '$null'},
         'LastSet': now, 'LastUse': now}
-for k in ('AllSpacesAndDisplays', 'SystemDefault'):
-    e = d.setdefault(k, {})
-    if 'Linked' in e: e['Desktop'] = e.pop('Linked')
-    e['Idle'] = idle; e['Type'] = 'individual'
-d.setdefault('Displays', {}); d.setdefault('Spaces', {})
 def everywhere(n):   # per-display and per-Space entries override the general ones
     if not isinstance(n, dict): return
     if 'Linked' in n: n['Desktop'] = n.pop('Linked'); n['Type'] = 'individual'; n['Idle'] = idle
