@@ -1,11 +1,11 @@
 #!/bin/bash
 # CI only (it changes the screen saver, and locks the Mac at the end): turns the screen saver on through the built
-# app, then checks it in macOS's own engine. ALL=1 also plays every wallpaper.
+# app, then checks it in macOS's own engine. PART (run side by side in CI): core, wallpapers, idle or lock.
 set -u
 [ "${CI:-}" = true ] || { echo "CI only"; exit 1; }
 cd "$(dirname "$0")/.."
 mkdir -p smoke
-fail=0
+fail=0; PART="${PART:-core}"
 check() { if eval "$1"; then echo "  ok   $2"; else echo "  FAIL $2"; fail=$((fail+1)); fi; }
 sw_vers
 APP=app/mac/build/Backgrounds.app
@@ -59,6 +59,8 @@ swiftc -o /tmp/stop /tmp/stop.swift
 engine() { open -a /System/Library/CoreServices/ScreenSaverEngine.app; }
 gone() { for i in $(seq 1 25); do pgrep -f 'MacOS/legacyScreenSaver' >/dev/null || return 0; sleep 1; done; return 1; }
 
+shot() { screencapture -x "/tmp/$1.png"; sips -Z 900 -s format jpeg -s formatOptions 55 "/tmp/$1.png" --out "smoke/$1.jpg" >/dev/null && { echo "IMG $1"; base64 -b 4000 -i "smoke/$1.jpg" | sed "s/^/B64 /"; echo "END $1"; }; }
+
 echo "== turning it on in the app"
 mkdir -p "$(dirname "$CONFIG")"
 echo '{"settings": {"wallpaper": "Flow"}}' > "$CONFIG"
@@ -71,6 +73,7 @@ check 'python3 /tmp/store.py show "$STORE" | grep Idle | grep -q Backgrounds.sav
 check '! python3 /tmp/store.py show "$STORE" | grep Idle | grep -vq Backgrounds.saver' 'selected on every display and Space'
 check '[ "$(python3 /tmp/store.py desktops "$STORE")" = "$(python3 /tmp/store.py desktops /tmp/before.plist)" ]' 'desktop picture untouched'
 
+if [ "$PART" = core ]; then
 cat > /tmp/host.swift <<'EOF'
 import AppKit
 import ScreenSaver
@@ -89,20 +92,20 @@ EOF
 echo "== plain window"
 if swiftc -o /tmp/host /tmp/host.swift; then
   /tmp/host > smoke/host.txt 2>&1 &
-  sleep 11; screencapture -x smoke/1-window.png; wait; cat smoke/host.txt
+  sleep 11; shot 1-window; wait; cat smoke/host.txt
 fi
 check 'grep -Eq "Flow \| your settings \| [1-9][0-9]* fps" smoke/host.txt' 'plain window: reads settings and animates'
 check 'grep -q "subviews after stop: 0" smoke/host.txt' 'page removed when stopped'
 
 
 echo "== real screen saver engine: Flow"
-T=$(now); engine; sleep 9; M=$(moves 4); cp /tmp/m2.png smoke/2-engine.png
+T=$(now); engine; sleep 9; M=$(moves 4); shot 2-engine
 /tmp/stop; check 'gone' 'nothing left running after it is dismissed'
 L="$(saverlog "$T")"; echo "$L" | cut -c1-260; echo "moved: $M %"
 check 'echo "$L" | grep -Eq "Flow \| your settings \| [1-9][0-9]+ fps"' 'plays the wallpaper chosen in the app'
 check 'above "$M" 1' "Flow moves ($M % of the picture changed in 4 s)"
 
-if [ -n "${ALL:-}" ]; then
+elif [ "$PART" = wallpapers ]; then
   echo "== every wallpaper, as Try as screen saver plays it"
   for d in "$HOME/Pictures/Backgrounds"/*/; do
     n="$(basename "$d")"; python3 /tmp/config.py "$n"; T=$(now); engine; sleep 7; M=$(moves 2); /tmp/stop >/dev/null; gone
@@ -111,31 +114,34 @@ if [ -n "${ALL:-}" ]; then
   done
 fi
 
+if [ "$PART" = core ]; then
 echo "== turning it off and on again"
 turn off; echo "off:"; python3 /tmp/store.py show "$STORE"
 check '[ "$(python3 /tmp/store.py show "$STORE")" = "$(python3 /tmp/store.py show /tmp/before.plist)" ]' 'the earlier screen saver is back'
 turn on
 check 'python3 /tmp/store.py show "$STORE" | grep Idle | grep -q Backgrounds.saver' 'on again'
+fi
 pkill -x Backgrounds; sleep 1; open "$APP"; sleep 8      # a normal start, as after a login
 
+if [ "$PART" = idle ]; then
 echo "== starts by itself when the Mac is not used"
 defaults -currentHost write com.apple.screensaver idleTime -int 60
-T=$(now); sleep 85; L="$(saverlog "$T")"; echo "$L" | head -3 | cut -c1-200
+echo "idle: $(ioreg -c IOHIDSystem | grep -m1 HIDIdleTime)"; pmset -g assertions | grep -E " 1$|pid"; pmset -g | grep displaysleep
+T=$(now); sleep 85; echo "idle: $(ioreg -c IOHIDSystem | grep -m1 HIDIdleTime)"; shot 4-idle
+/usr/bin/log show --start "$T" --info --style compact --predicate 'process == "loginwindow" AND eventMessage CONTAINS[c] "saver"' 2>/dev/null | cut -c1-240 | tail -25; L="$(saverlog "$T")"; echo "$L" | head -3 | cut -c1-200
 check 'echo "$L" | grep -q loading' 'started after 1 minute without input'
 /tmp/stop; gone; defaults -currentHost write com.apple.screensaver idleTime -int 1200
+fi
 
+if [ "$PART" = lock ]; then
 echo "== locking the Mac (last: it stays locked)"
 sed 's/SACScreenSaverStopNow/SACLockScreenImmediate/; s/stop returned/lock returned/' /tmp/stop.swift > /tmp/lock.swift
 swiftc -o /tmp/lock /tmp/lock.swift
-T=$(now); /tmp/lock; sleep 12; M=$(moves 4); cp /tmp/m2.png smoke/3-locked.png
+T=$(now); /tmp/lock; sleep 12; M=$(moves 4); shot 3-locked
 L="$(saverlog "$T")"; echo "$L" | cut -c1-260
 /usr/bin/log show --start "$T" --style compact --predicate 'process == "Backgrounds" AND eventMessage CONTAINS "Backgrounds:"' 2>/dev/null | tail -4
 check 'echo "$L" | grep -q loading' 'the app starts it as soon as the Mac is locked'
 check 'above "$M" 1' "the lock screen moves ($M % changed in 4 s)"
-
-# small copies in the log, readable without downloading the artifact
-for f in 1-window 2-engine 3-locked; do
-  sips -Z 900 -s format jpeg -s formatOptions 55 "smoke/$f.png" --out "/tmp/$f.jpg" >/dev/null && { echo "IMG $f"; base64 -b 4000 -i "/tmp/$f.jpg" | sed 's/^/B64 /'; echo "END $f"; }
-done
+fi
 [ $fail -gt 0 ] && { echo "$fail FAILED"; exit 1; }
 echo "all passed"

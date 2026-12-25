@@ -8,6 +8,7 @@ Your wallpaper on the lock screen (Mac).
 - New switch in Settings, General: "Play on the lock screen". It sets your wallpaper as the Mac's screen saver and starts it as soon as you lock. Switching it off brings back the screen saver you had.
 - "Try as screen saver" on every wallpaper's page plays it full screen right away.
 - The screen saver follows whichever wallpaper and options you choose in the app, and is updated along with it.
+- Flow: fixed a black picture on some graphics chips.
 
 ## 1.4.0
 New places to go in three wallpapers. Pick them in each wallpaper's settings; what you have now stays the default.

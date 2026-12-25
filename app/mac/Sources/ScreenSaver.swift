@@ -4,7 +4,7 @@ import AppKit
 /// into ~/Library/Screen Savers and selects it. macOS 14+ keeps the selection in its wallpaper store, as the "Idle"
 /// part of each display/Space entry; there is no public way to set it, so the store is edited carefully: only the Idle
 /// parts change, a backup is kept, the result is checked, and the backup goes back if macOS doesn't accept it.
-final class ScreenSaver {
+final class ScreenSaver: NSObject {
     static let shared = ScreenSaver()
     var onChange: (() -> Void)?
     private(set) var busy = false
@@ -44,14 +44,20 @@ final class ScreenSaver {
         if fm.fileExists(atPath: installed.path), version(installed) != version(bundled) {
             do { try copySaver() } catch { NSLog("Backgrounds: screen saver not updated: \(error)") }
         }
-        let dnc = DistributedNotificationCenter.default()
-        func on(_ name: String, _ f: @escaping () -> Void) {
-            dnc.addObserver(forName: Notification.Name(name), object: nil, queue: .main) { _ in f() }
+        // .deliverImmediately: otherwise these wait until this (background) app becomes active.
+        for name in ["com.apple.screensaver.didstart", "com.apple.screensaver.didstop", "com.apple.screenIsLocked", "com.apple.screenIsUnlocked"] {
+            DistributedNotificationCenter.default().addObserver(self, selector: #selector(systemEvent(_:)), name: Notification.Name(name),
+                                                                object: nil, suspensionBehavior: .deliverImmediately)
         }
-        on("com.apple.screensaver.didstart") { [weak self] in self?.running = true }
-        on("com.apple.screensaver.didstop") { [weak self] in self?.running = false }
-        on("com.apple.screenIsUnlocked") { [weak self] in self?.locked = false }
-        on("com.apple.screenIsLocked") { [weak self] in self?.screenLocked() }
+    }
+
+    @objc private func systemEvent(_ note: Notification) {
+        switch note.name.rawValue {
+        case "com.apple.screensaver.didstart": running = true
+        case "com.apple.screensaver.didstop": running = false
+        case "com.apple.screenIsUnlocked": locked = false
+        default: screenLocked()
+        }
     }
 
     /// A locked Mac shows the plain desktop picture until the idle time has passed; start playing at once instead.
