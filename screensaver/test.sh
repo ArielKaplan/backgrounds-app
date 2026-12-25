@@ -71,7 +71,10 @@ shot() { screencapture -x "/tmp/$1.png"; sips -Z 900 -s format jpeg -s formatOpt
 
 echo "== turning it on in the app"
 mkdir -p "$(dirname "$CONFIG")"
-W=Flow; case "$PART" in menu) W=Room;; esac
+# The macOS 26 and Intel CI machines are virtual and can't show any WebGL picture (not even a plain colour), so Flow is
+# only checked on macOS 15 / Apple silicon.
+WEBGL=; [ "$(uname -m)" = arm64 ] && [ "$(sw_vers -productVersion | cut -d. -f1)" = 15 ] && WEBGL=1
+W=Aquarium; [ -n "$WEBGL" ] && W=Flow; case "$PART" in menu) W=Room;; esac
 echo '{"settings": {"wallpaper": "'$W'"}}' > "$CONFIG"
 echo "before:"; python3 /tmp/store.py show "$STORE"; cp "$STORE" /tmp/before.plist
 turn on
@@ -108,24 +111,25 @@ if swiftc -o /tmp/host /tmp/host.swift; then
   /tmp/host > smoke/host.txt 2>&1 &
   sleep 11; shot 1-window; wait; cat smoke/host.txt
 fi
-check 'grep -Eq "Flow \| your settings \| [1-9][0-9]* fps" smoke/host.txt' 'plain window: reads settings and animates'
+check 'grep -Eq "$W \| your settings \| [1-9][0-9]* fps" smoke/host.txt' 'plain window: reads settings and animates'
 check 'grep -q "subviews after stop: 0" smoke/host.txt' 'page removed when stopped'
 
 
-echo "== real screen saver engine: Flow"
+echo "== real screen saver engine: $W"
 T=$(now); engine; sleep 9; M=$(moves 4); shot 2-engine
 /tmp/stop
 if locked; then echo "  --   this Mac locked itself, so the saver rightly keeps playing (shutdown not checked)"
 else check 'gone' 'nothing left running after it is dismissed'; fi
 L="$(saverlog "$T")"; echo "$L" | cut -c1-260; echo "moved: $M %"
-check 'echo "$L" | grep -Eq "Flow \| your settings \| [1-9][0-9]+ fps"' 'plays the wallpaper chosen in the app'
-check 'above "$M" 1' "Flow moves ($M % of the picture changed in 4 s)"
+check 'echo "$L" | grep -Eq "$W \| your settings \| [1-9][0-9]+ fps"' 'plays the wallpaper chosen in the app'
+check 'above "$M" 1' "$W moves ($M % of the picture changed in 4 s)"
 
 elif [ "$PART" = wallpapers ]; then
   echo "== every wallpaper, as Try as screen saver plays it"
   for d in "$HOME/Pictures/Backgrounds"/*/; do
     n="$(basename "$d")"; python3 /tmp/config.py "$n"; T=$(now); engine; sleep 7; M=$(moves 2); /tmp/stop >/dev/null; gone
     F="$(saverlog "$T" | grep "| $n | your settings" | grep -oE "[0-9]+ fps" | tail -1)"
+    [ "$n" = Flow ] && [ -z "$WEBGL" ] && { echo "  --   Flow: $F, picture not checked (no WebGL on this machine)"; continue; }
     check '[ -n "$F" ] && [ "${F% fps}" -ge 10 ] && above "$M" 0' "$n: ${F:-not shown}, $M % changed in 2 s"
   done
 fi
