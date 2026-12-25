@@ -49,16 +49,41 @@ check 'grep -q "subviews after stop: 0" smoke/host.txt' 'page removed when stopp
 
 echo "== real screen saver engine"
 defaults -currentHost write com.apple.screensaver moduleDict -dict moduleName Backgrounds path "$HOME/Library/Screen Savers/Backgrounds.saver" type -int 0
-sleep 1
-/System/Library/CoreServices/ScreenSaverEngine.app/Contents/MacOS/ScreenSaverEngine -module Backgrounds > smoke/engine.txt 2>&1 &
+# Since macOS 14 the choice lives in the wallpaper store, as the "Idle" part of each entry.
+STORE="$HOME/Library/Application Support/com.apple.wallpaper/Store/Index.plist"
+python3 - "$STORE" <<'PY'
+import datetime, os, plistlib, sys
+p = sys.argv[1]
+d = plistlib.load(open(p, 'rb')) if os.path.exists(p) else {}
+print('store before:', {k: (list(v) if isinstance(v, dict) else v) for k, v in d.items()})
+url = 'file://' + os.path.expanduser('~/Library/Screen%20Savers/Backgrounds.saver')
+now = datetime.datetime.now()
+idle = {'Content': {'Choices': [{'Configuration': plistlib.dumps({'module': {'relative': url}}, fmt=plistlib.FMT_BINARY),
+                                 'Files': [], 'Provider': 'com.apple.wallpaper.choice.screen-saver'}], 'Shuffle': '$null'},
+        'LastSet': now, 'LastUse': now}
+for k in ('AllSpacesAndDisplays', 'SystemDefault'):
+    e = d.setdefault(k, {})
+    if 'Linked' in e: e['Desktop'] = e.pop('Linked')
+    e['Idle'] = idle; e['Type'] = 'individual'
+d.setdefault('Displays', {}); d.setdefault('Spaces', {})
+os.makedirs(os.path.dirname(p), exist_ok=True)
+plistlib.dump(d, open(p, 'wb'), fmt=plistlib.FMT_BINARY)
+PY
+killall WallpaperAgent 2>/dev/null; sleep 4
+open -a /System/Library/CoreServices/ScreenSaverEngine.app
 sleep 14
 ps ax | grep -i "[s]creensaver" | tee smoke/ps-running.txt
 screencapture -x smoke/2-engine.png
+osascript -e 'tell application "System Events" to stop current screen saver' 2>&1 | head -2; sleep 2
 killall ScreenSaverEngine 2>/dev/null; sleep 6
 echo "-- after stopping:"; ps ax | grep -i "[s]creensaver" | tee smoke/ps-stopped.txt
 /usr/bin/log show --last 1m --style compact --predicate 'eventMessage CONTAINS "BackgroundsSaver" OR (process BEGINSWITH "legacyScreenSaver" AND messageType >= error)' > smoke/engine-log.txt 2>/dev/null
 grep -v "host\[" smoke/engine-log.txt | cut -c1-300 | head -60
 check 'grep legacyScreenSaver smoke/engine-log.txt | grep -q "fps"' 'real engine: our saver ran in the macOS host'
 check 'grep legacyScreenSaver smoke/engine-log.txt | grep -Eq "Room \| your settings \| [1-9][0-9]* fps"' 'real engine: reads settings and animates'
+# small copies in the log, readable without downloading the artifact
+for f in 1-window 2-engine; do
+  sips -Z 900 -s format jpeg -s formatOptions 55 "smoke/$f.png" --out "/tmp/$f.jpg" >/dev/null && { echo "IMG $f"; base64 -b 4000 -i "/tmp/$f.jpg" | sed 's/^/B64 /'; echo "END $f"; }
+done
 [ $fail -gt 0 ] && { echo "$fail FAILED"; exit 1; }
 echo "all passed"
