@@ -1,0 +1,28 @@
+name: Screen saver (test)
+
+# Builds the experimental macOS screen saver and runs it on real macOS versions. Separate from the app's releases.
+on:
+  push:
+    branches: ['**']
+    paths: ['screensaver/**', '.github/workflows/screensaver.yml']
+
+jobs:
+  saver:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-26]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build
+        run: bash screensaver/build.sh
+      - uses: actions/upload-artifact@v4
+        if: matrix.os == 'macos-15'
+        with: { name: Backgrounds-screensaver, path: screensaver/build/Backgrounds-screensaver.zip, retention-days: 90 }
+      - name: Run it
+        run: bash screensaver/test.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: 'smoke-saver-${{ matrix.os }}', path: smoke, retention-days: 14 }

@@ -4,3 +4,4 @@ app/windows/obj/
 app/windows/build/
 app/mac/build/
 node_modules/
+screensaver/build/
