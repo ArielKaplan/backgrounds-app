@@ -22,6 +22,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         WallpaperManager.shared.apply()
 
+        ScreenSaver.shared.onChange = { SettingsWindowController.shared.pushState() }
+        ScreenSaver.shared.start()
+        // `open Backgrounds.app --args --screen-saver on|off`: same as the switch in the settings (used by the tests).
+        let args = CommandLine.arguments
+        if let i = args.firstIndex(of: "--screen-saver"), i + 1 < args.count {
+            ScreenSaver.shared.set(args[i + 1] == "on") { NSLog("Backgrounds: screen saver \(ScreenSaver.shared.stateJSON())") }
+        }
+
         // Updates: check shortly after start, then hourly (it only goes to the network once a day).
         Updater.shared.onChange = { [weak self] in
             self?.rebuildMenu()

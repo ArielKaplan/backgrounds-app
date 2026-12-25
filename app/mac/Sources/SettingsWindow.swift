@@ -117,6 +117,17 @@ final class SettingsWindowController: NSObject, WKScriptMessageHandler, NSWindow
             var r: [String: Any] = ["enabled": enabled]
             if let m = message { r["message"] = m }
             reply(.success(r))
+        case "setScreenSaver":
+            ScreenSaver.shared.set(args["enabled"] as? Bool ?? false) { reply(.success(ScreenSaver.shared.stateJSON())) }
+        case "setScreenSaverDelay":
+            if let n = args["seconds"] as? NSNumber { ScreenSaver.shared.setDelay(n.intValue) }
+            reply(.success(ScreenSaver.shared.stateJSON()))
+        case "previewScreenSaver":
+            ScreenSaver.shared.preview(args["wallpaper"] as? String)
+            reply(.success(nil))
+        case "openScreenSaverSettings":
+            ScreenSaver.shared.openSettings()
+            reply(.success(nil))
         case "chooseFolder":
             let panel = NSOpenPanel()
             panel.canChooseDirectories = true
@@ -184,6 +195,7 @@ final class SettingsWindowController: NSObject, WKScriptMessageHandler, NSWindow
             "launchAtLogin": LoginItem.isEnabled,
             "onBattery": WallpaperManager.shared.onBattery,
             "update": Updater.shared.stateJSON(),
+            "screenSaver": ScreenSaver.shared.stateJSON(),
         ]
     }
 }

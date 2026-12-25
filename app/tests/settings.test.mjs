@@ -42,6 +42,7 @@ for (const scheme of ['light', 'dark']) {
     const state = {
       platform: 'mac', version: '1.0.0', folder: '/Users/test/Pictures/Backgrounds', onBattery: false, launchAtLogin: false,
       screens: [{ id: 'A', name: 'Built-in Display', primary: true, width: 1512, height: 982 }, { id: 'B', name: 'LG UltraFine', primary: false, width: 2560, height: 1440 }],
+      screenSaver: { available: true, on: false, busy: false, delay: 1200, error: null },
       update: { current: '1.1.0', status: 'upToDate', latest: '1.1.0', notes: '', progress: 0, lastCheck: new Date(Date.now() - 3 * 3600e3).toISOString() },
       wallpapers, settings: { arrangement: 'same', wallpaper: 'Aquarium', screens: {}, params: {}, paused: false, pauseWhenCovered: true, pauseOnBattery: true },   // a 1.0 config: pauseOnBattery must be ignored
     };
@@ -52,6 +53,8 @@ for (const scheme of ['light', 'dark']) {
         case 'getState': return JSON.parse(JSON.stringify(state));
         case 'setSettings': state.settings = JSON.parse(JSON.stringify(msg.args.settings)); return JSON.parse(JSON.stringify(state));
         case 'setLaunchAtLogin': state.launchAtLogin = msg.args.enabled; return { enabled: state.launchAtLogin };
+        case 'setScreenSaver': state.screenSaver.on = msg.args.enabled; return new Promise(r => setTimeout(() => r({ ...state.screenSaver }), 300));
+        case 'setScreenSaverDelay': state.screenSaver.delay = msg.args.seconds; return { ...state.screenSaver };
         case 'restoreBuiltins': return { added: [], state: JSON.parse(JSON.stringify(state)) };
         case 'checkForUpdates':
           state.update = { ...state.update, status: 'available', latest: '1.2.0', notes: '- Faster wallpapers\n- Bug fixes', lastCheck: new Date().toISOString() };
@@ -173,6 +176,27 @@ for (const scheme of ['light', 'dark']) {
   await wait(100);
   s = await lastSet();
   ok(s.paused === true && (await page.textContent('#status')) === 'Paused', 'pause button');
+
+  // Screen saver & lock screen (Mac)
+  ok(await page.isVisible('#saver') && !(await page.isVisible('#saver-more')), 'screen saver card shown, details hidden while off');
+  await page.check('#g-saver', { force: true });
+  ok((await page.textContent('#saver-status')).includes('One moment') && await page.isDisabled('#g-saver'), 'switch shows it is working');
+  await wait(500);
+  ok(await page.isVisible('#saver-more') && await page.isChecked('#g-saver') && await page.isChecked('#g-saverlock'), 'turned on, starting on lock by default');
+  ok((await page.inputValue('#g-saverdelay')) === '1200', 'shows the current idle time');
+  await page.selectOption('#g-saverdelay', '300');
+  await page.uncheck('#g-saverlock', { force: true });
+  await wait(100);
+  s = await lastSet();
+  ok(s.saverOnLock === false && await page.evaluate(() => window.__state.screenSaver.delay === 300), 'lock and idle time choices saved');
+  if (SHOTS) { await page.locator('#saver').scrollIntoViewIfNeeded(); await page.screenshot({ path: `${SHOTS}/settings-${scheme}-saver.png` }); }
+  await page.click('#tab-wallpapers');
+  await page.click('.item:has-text("Flow")');
+  await page.click('#detail button:has-text("Try as screen saver")');
+  ok(await page.evaluate(() => window.__calls.some(c => c.cmd === 'previewScreenSaver' && c.args.wallpaper === 'Flow')), 'any wallpaper can be tried as screen saver');
+  await page.click('#tab-general');
+  await page.evaluate(() => { const st = { ...window.__state }; delete st.screenSaver; window.__bridgeReceive({ event: 'state', data: st }); });
+  ok(!(await page.isVisible('#saver')), 'card hidden where there is no screen saver (Windows)');
 
   // Per-screen buttons in detail view
   await page.click('#arrangement button[data-v="perScreen"]');

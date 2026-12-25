@@ -3,6 +3,12 @@
 Release notes for Backgrounds. The section for a version is shown in the app when that update is offered,
 so write it for users. Add a new section at the top before tagging a release.
 
+## 1.5.0
+Your wallpaper on the lock screen (Mac).
+- New switch in Settings, General: "Play on the lock screen". It sets your wallpaper as the Mac's screen saver and starts it as soon as you lock. Switching it off brings back the screen saver you had.
+- "Try as screen saver" on every wallpaper's page plays it full screen right away.
+- The screen saver follows whichever wallpaper and options you choose in the app, and is updated along with it.
+
 ## 1.4.0
 New places to go in three wallpapers. Pick them in each wallpaper's settings; what you have now stays the default.
 - Room: four new rooms besides the city study. A mountain cabin with a crackling fire, a seaside cottage with a lighthouse, a garden conservatory full of plants, and a tatami room with a moon window onto Mount Fuji. Each has its own furniture, lamps and view, with your real weather and seasons outside, and the cat is at home in all of them.

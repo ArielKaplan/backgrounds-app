@@ -155,6 +155,18 @@
       <div class="row"><label class="l" for="g-battery">Freeze on battery</label><div class="ctl"><label class="switch"><input type="checkbox" id="g-battery"><span></span></label></div>
         <div class="help">Freezes the wallpaper on its last frame while the computer is unplugged, to save battery. Off by default.</div></div>
     </div>
+    <div class="card" id="saver" style="display:none">
+      <h3>Screen saver &amp; lock screen</h3>
+      <div class="row"><label class="l" for="g-saver">Play on the lock screen</label><div class="ctl"><label class="switch"><input type="checkbox" id="g-saver"><span></span></label><span class="muted" id="saver-status"></span></div>
+        <div class="help">Uses your wallpaper as the Mac’s screen saver, which also plays while the Mac is locked. Turning it off brings back the screen saver you had.</div></div>
+      <div id="saver-error"></div>
+      <div id="saver-more">
+        <div class="row"><label class="l" for="g-saverlock">Start as soon as I lock</label><div class="ctl"><label class="switch"><input type="checkbox" id="g-saverlock"><span></span></label></div>
+          <div class="help">Otherwise a locked Mac shows its still desktop picture until the time below has passed.</div></div>
+        <div class="row"><label class="l" for="g-saverdelay">Start when unused for</label><div class="ctl"><select id="g-saverdelay"></select></div></div>
+        <div class="actions"><button class="btn" id="saver-try">Try it now</button><span class="muted">Move the mouse or press a key to stop.</span></div>
+      </div>
+    </div>
     <div class="card" id="updates">
       <h3>Updates</h3>
       <div class="row"><div>Version</div><div class="ctl"><b id="u-current"></b><span class="muted" id="u-status"></span></div></div>
@@ -297,6 +309,7 @@ function normalizeSettings(s) {
   if (!s.params || typeof s.params !== 'object') s.params = {};
   // Native code may round-trip booleans as 1/0.
   for (const k of ['pauseWhenCovered', 'autoUpdateCheck']) s[k] = typeof s[k] === 'number' ? !!s[k] : typeof s[k] === 'boolean' ? s[k] : true;
+  s.saverOnLock = s.saverOnLock === undefined ? true : !!s.saverOnLock;
   // Off unless turned on. (Replaces 1.0's "pauseOnBattery", which was on by default and is ignored.)
   s.freezeOnBattery = typeof s.freezeOnBattery === 'number' ? !!s.freezeOnBattery : s.freezeOnBattery === true;
   delete s.pauseOnBattery;
@@ -393,6 +406,7 @@ function renderDetail() {
   ));
   d.append(h('div', { class: 'actions' }, useBtns,
     h('div', { class: 'grow' }),
+    S.screenSaver && S.screenSaver.on ? h('button', { class: 'btn small', title: 'Play this wallpaper full screen now', onclick: () => trySaver(w.id) }, 'Try as screen saver') : null,
     h('button', { class: 'btn small', onclick: () => Bridge.call('reload', { wallpaper: w.id }).then(() => toast('Reloaded')).catch(fail), disabled: !showing.length }, 'Reload'),
     h('button', { class: 'btn small', onclick: () => Bridge.call('openWallpaperFolder', { id: w.id }).catch(fail), title: 'Open this wallpaper’s files to edit them' }, 'Show files')));
 
@@ -521,10 +535,34 @@ function renderGeneral() {
   $('#g-login').checked = !!S.launchAtLogin;
   $('#g-covered').checked = s.pauseWhenCovered;
   $('#g-battery').checked = s.freezeOnBattery;
+  renderSaver();
   $('#folder').textContent = S.folder || '';
   $('#folder').title = S.folder || '';
   $('#version').textContent = 'Backgrounds ' + (S.version || '') + ' · ' + (S.platform === 'mac' ? 'macOS' : S.platform === 'windows' ? 'Windows' : S.platform || '');
 }
+// Mac only: the state has no screenSaver on Windows
+let saverBusy = false;
+function renderSaver() {
+  const v = S.screenSaver;
+  $('#saver').style.display = v && v.available ? '' : 'none';
+  if (!v) return;
+  const busy = saverBusy || v.busy;
+  $('#g-saver').checked = saverBusy ? $('#g-saver').checked : v.on;
+  $('#g-saver').disabled = busy;
+  $('#saver-status').textContent = busy ? 'One moment\u2026' : '';
+  $('#saver-more').style.display = v.on && !busy ? '' : 'none';
+  $('#g-saverlock').checked = settings().saverOnLock;
+  const box = $('#saver-error'); box.textContent = '';
+  if (v.error && !busy) box.append(h('div', { class: 'note err' }, v.error));
+  const sel = $('#g-saverdelay'), times = [60, 120, 300, 600, 1200, 1800, 3600];
+  if (v.delay > 0 && !times.includes(v.delay)) times.push(v.delay);
+  sel.textContent = '';
+  for (const t of times.sort((a, b) => a - b)) sel.append(h('option', { value: String(t) }, t === 60 ? '1 minute' : t === 3600 ? '1 hour' : Math.round(t / 6) / 10 + ' minutes'));
+  sel.append(h('option', { value: '0' }, 'Never'));
+  sel.value = String(v.delay);
+}
+function setSaver(v) { saverBusy = false; if (v) S.screenSaver = v; renderAll(); }
+function trySaver(id) { Bridge.call('previewScreenSaver', { wallpaper: id }).catch(fail); }
 function renderAll() { renderHeader(); renderList(); renderGeneral(); renderUpdate(); renderDetail(); }
 
 // ------------------------------------------------------------------ updates
@@ -589,6 +627,10 @@ for (const b of $('#arrangement').children) b.addEventListener('click', () => {
 $('#pause').onclick = () => { settings().paused = !settings().paused; save(); renderHeader(); };
 $('#g-covered').onchange = e => { settings().pauseWhenCovered = e.target.checked; save(); };
 $('#g-battery').onchange = e => { settings().freezeOnBattery = e.target.checked; save(); renderHeader(); };
+$('#g-saver').onchange = e => { const enabled = e.target.checked; saverBusy = true; renderSaver(); Bridge.call('setScreenSaver', { enabled }).then(setSaver, err => { setSaver(); fail(err); }); };
+$('#g-saverlock').onchange = e => { settings().saverOnLock = e.target.checked; save(); };
+$('#g-saverdelay').onchange = e => Bridge.call('setScreenSaverDelay', { seconds: Number(e.target.value) }).then(setSaver).catch(fail);
+$('#saver-try').onclick = () => trySaver(null);
 $('#g-login').onchange = e => Bridge.call('setLaunchAtLogin', { enabled: e.target.checked })
   .then(r => { S.launchAtLogin = !!(r && r.enabled); e.target.checked = S.launchAtLogin; if (r && r.message) toast(r.message); })
   .catch(err => { e.target.checked = !e.target.checked; fail(err); });

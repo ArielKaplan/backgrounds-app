@@ -34,6 +34,11 @@ for d in "$ROOT"/Wallpaper\ -\ */; do
   rsync -a --exclude '*.zip' --exclude '.DS_Store' "$d" "$APP/Contents/Resources/Wallpapers/$name/"
 done
 
+# The screen saver, installed from the settings window (Sources/ScreenSaver.swift)
+SAVER_OUT="$(cd "$OUT" && pwd)/saver"
+VERSION="$VERSION" OUT="$SAVER_OUT" bash "$ROOT/screensaver/build.sh"
+ditto "$SAVER_OUT/Backgrounds.saver" "$APP/Contents/Resources/Backgrounds.saver"
+
 # Fingerprints of every shipped version of the built-in wallpapers (lets updates refresh unedited copies).
 python3 ../release/wallpaper_history.py "$ROOT" "$APP/Contents/Resources/wallpaper-history.json" || echo "(no wallpaper history)"
 

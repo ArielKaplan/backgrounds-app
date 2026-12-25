@@ -152,7 +152,7 @@ final class BackgroundsSaverView: ScreenSaverView, WKNavigationDelegate {
         decisionHandler(.allow)
     }
 
-    // MARK: test label (first 20 seconds): what was loaded, and whether it is really animating
+    // MARK: what was loaded and whether it is really animating: logged at the start, and shown on screen for previews
 
     private func showLabel() {
         probe?.invalidate()
@@ -162,7 +162,7 @@ final class BackgroundsSaverView: ScreenSaverView, WKNavigationDelegate {
         label.drawsBackground = true
         label.backgroundColor = NSColor.black.withAlphaComponent(0.65)
         label.removeFromSuperview()
-        addSubview(label, positioned: .above, relativeTo: webView)
+        if choice?.preview == true { addSubview(label, positioned: .above, relativeTo: webView) }
         lastFrames = 0; lastProbe = Date(); probes = 0
         setLabel("starting")
         probe = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in self?.tick() }
@@ -185,7 +185,7 @@ final class BackgroundsSaverView: ScreenSaverView, WKNavigationDelegate {
             self.lastFrames = n; self.lastProbe = now; self.probes += 1
             self.setLabel("\(rate) fps")
             say("%@", self.label.stringValue)
-            if self.probes >= 10 { self.probe?.invalidate(); self.probe = nil; self.label.removeFromSuperview() }
+            if self.probes >= 5 { self.probe?.invalidate(); self.probe = nil; self.label.removeFromSuperview() }
         }
     }
 }
@@ -193,6 +193,7 @@ final class BackgroundsSaverView: ScreenSaverView, WKNavigationDelegate {
 /// Which page to show, from the app's config.json (see Store.swift in the app; read-only here).
 struct Choice {
     let id: String, file: URL, root: URL, hash: String, source: String
+    var preview = false      // "Try as screen saver" in the app: shows the info label
 
     /// The real home folder: inside the sandboxed host, NSHomeDirectory() is the host's container.
     static var home: URL {
@@ -214,6 +215,9 @@ struct Choice {
         var chosen = settings["wallpaper"] as? String
         if settings["arrangement"] as? String == "perScreen", let s = screen,
            let own = (settings["screens"] as? [String: Any])?[screenID(s)] as? String { chosen = own }
+        var preview = false
+        if let p = cfg["screenSaverPreview"] as? [String: Any], let id = p["id"] as? String,
+           let until = p["until"] as? Double, Date().timeIntervalSince1970 < until { chosen = id; preview = true }
         guard let id = chosen else { return bundled(id: nil, hash: "", why: "built-in copy, no wallpaper chosen") }
         let entry = (settings["params"] as? [String: Any])?[id] as? [String: Any]
         let hash = entry?["hash"] as? String ?? ""
@@ -226,7 +230,7 @@ struct Choice {
             say("wallpaper: %@", error.localizedDescription)
             return bundled(id: id, hash: hash, why: "built-in copy, can't read wallpapers folder")
         }
-        return Choice(id: id, file: file, root: folder, hash: hash, source: "your settings")
+        return Choice(id: id, file: file, root: folder, hash: hash, source: "your settings", preview: preview)
     }
 
     static func bundled(id: String?, hash: String, why: String) -> Choice {

@@ -1,6 +1,6 @@
 #!/bin/bash
-# CI only (it writes a Backgrounds config into the home folder): runs the built saver (1) in a plain window and
-# (2) in macOS's own screen saver engine, with the settings and wallpapers folder the app would have written.
+# CI only (it changes the screen saver, and locks the Mac at the end): turns the screen saver on through the built
+# app, then checks it in macOS's own engine. ALL=1 also plays every wallpaper.
 set -u
 [ "${CI:-}" = true ] || { echo "CI only"; exit 1; }
 cd "$(dirname "$0")/.."
@@ -8,21 +8,68 @@ mkdir -p smoke
 fail=0
 check() { if eval "$1"; then echo "  ok   $2"; else echo "  FAIL $2"; fail=$((fail+1)); fi; }
 sw_vers
-find /System/Library/Frameworks/ScreenSaver.framework /System/Library/ExtensionKit /System/Library/CoreServices -maxdepth 6 -name 'legacyScreenSaver*.appex' 2>/dev/null | while read -r h; do
-  echo "host: $h"; lipo -archs "$h/Contents/MacOS/$(basename "$h" .appex)"
-  codesign -d --entitlements - --xml "$h" 2>/dev/null | plutil -convert xml1 -o - - 2>/dev/null | grep -E "<key>|<string>|<true" | tr -d '\t\n'; echo
-done
+APP=app/mac/build/Backgrounds.app
+SAVER="$HOME/Library/Screen Savers/Backgrounds.saver"
+STORE="$HOME/Library/Application Support/com.apple.wallpaper/Store/Index.plist"
+CONFIG="$HOME/Library/Application Support/Backgrounds/config.json"
+python3 -m venv /tmp/venv && /tmp/venv/bin/pip install -q pillow
 
-# What the app writes
-mkdir -p ~/Pictures/Backgrounds ~/Library/Application\ Support/Backgrounds ~/Library/Screen\ Savers
-cp -R screensaver/build/Backgrounds.saver/Contents/Resources/Wallpapers/ ~/Pictures/Backgrounds/
-python3 - <<'PY'
-import json, os
-h = os.path.expanduser('~')
-json.dump({'folder': h + '/Pictures/Backgrounds', 'settings': {'wallpaper': 'Room', 'params': {'Room': {'hash': 'room=cabin&time=20:30&offline'}}}},
-          open(h + '/Library/Application Support/Backgrounds/config.json', 'w'))
+cat > /tmp/store.py <<'PY'
+# show <file> | desktops <file>: the choices in macOS's wallpaper store
+import plistlib, sys
+def show(n, path=''):
+    for k, v in sorted(n.items()):
+        if not isinstance(v, dict): continue
+        if k in ('Idle', 'Linked', 'Desktop'):
+            if sys.argv[1] == 'desktops' and k == 'Idle': continue
+            for c in v.get('Content', {}).get('Choices', []):
+                try: cfg = plistlib.loads(c['Configuration'])
+                except Exception: cfg = c.get('Configuration')
+                print('  store', path + '/' + ('Desktop' if sys.argv[1] == 'desktops' else k), c.get('Provider'), str(cfg)[:150])
+        else: show(v, path + '/' + str(k)[:8])
+show(plistlib.load(open(sys.argv[2], 'rb')))
 PY
-cp -R screensaver/build/Backgrounds.saver ~/Library/Screen\ Savers/
+cat > /tmp/config.py <<'PY'
+# config.py <wallpaper>: play it as the app's "Try as screen saver" button does
+import json, os, sys, time
+p = os.path.expanduser('~/Library/Application Support/Backgrounds/config.json'); c = json.load(open(p))
+c['screenSaverPreview'] = {'id': sys.argv[1], 'until': time.time() + 15}
+json.dump(c, open(p, 'w'))
+PY
+cat > /tmp/diff.py <<'PY'
+# percentage of pixels that differ between two screenshots, without the clock and the info label
+import sys
+from PIL import Image, ImageChops
+a, b = (Image.open(f).convert('RGB').resize((960, 600)).crop((0, 170, 960, 560)) for f in sys.argv[1:3])
+d = ImageChops.difference(a, b).convert('L').tobytes()
+print(round(100 * sum(1 for v in d if v > 3) / len(d), 2))
+PY
+moves() { screencapture -x /tmp/m1.png; sleep "${1:-4}"; screencapture -x /tmp/m2.png; /tmp/venv/bin/python /tmp/diff.py /tmp/m1.png /tmp/m2.png; }
+saverlog() { /usr/bin/log show --start "$1" --style compact --predicate 'subsystem == "com.arielkaplan.backgrounds.screensaver" AND process BEGINSWITH "legacyScreenSaver"' 2>/dev/null | grep BackgroundsSaver | cut -c12-; }
+now() { date '+%Y-%m-%d %H:%M:%S'; }
+above() { python3 -c "import sys; sys.exit(not $1 > $2)"; }
+turn() { pkill -x Backgrounds; sleep 2; open "$APP" --args --screen-saver "$1"; sleep 12; }
+cat > /tmp/stop.swift <<'EOF'
+import Foundation
+let h = dlopen("/System/Library/PrivateFrameworks/login.framework/Versions/Current/login", RTLD_NOW)
+guard let s = dlsym(h, "SACScreenSaverStopNow") else { print("no stop function"); exit(1) }
+print("stop returned", unsafeBitCast(s, to: (@convention(c) () -> Int32).self)())
+EOF
+swiftc -o /tmp/stop /tmp/stop.swift
+engine() { open -a /System/Library/CoreServices/ScreenSaverEngine.app; }
+gone() { for i in $(seq 1 25); do pgrep -f 'MacOS/legacyScreenSaver' >/dev/null || return 0; sleep 1; done; return 1; }
+
+echo "== turning it on in the app"
+mkdir -p "$(dirname "$CONFIG")"
+echo '{"settings": {"wallpaper": "Flow"}}' > "$CONFIG"
+echo "before:"; python3 /tmp/store.py show "$STORE"; cp "$STORE" /tmp/before.plist
+turn on
+echo "after:"; python3 /tmp/store.py show "$STORE"
+check '[ -d "$SAVER" ] && codesign --verify "$SAVER"' 'installed, signature intact'
+check '[ "$(defaults read "$SAVER/Contents/Info" CFBundleShortVersionString)" = "$(tr -d "[:space:]" < app/VERSION)" ]' 'same version as the app'
+check 'python3 /tmp/store.py show "$STORE" | grep Idle | grep -q Backgrounds.saver' 'selected in macOS'
+check '! python3 /tmp/store.py show "$STORE" | grep Idle | grep -vq Backgrounds.saver' 'selected on every display and Space'
+check '[ "$(python3 /tmp/store.py desktops "$STORE")" = "$(python3 /tmp/store.py desktops /tmp/before.plist)" ]' 'desktop picture untouched'
 
 cat > /tmp/host.swift <<'EOF'
 import AppKit
@@ -44,74 +91,51 @@ if swiftc -o /tmp/host /tmp/host.swift; then
   /tmp/host > smoke/host.txt 2>&1 &
   sleep 11; screencapture -x smoke/1-window.png; wait; cat smoke/host.txt
 fi
-check 'grep -Eq "Room \| your settings \| [1-9][0-9]* fps" smoke/host.txt' 'plain window: reads settings and animates'
+check 'grep -Eq "Flow \| your settings \| [1-9][0-9]* fps" smoke/host.txt' 'plain window: reads settings and animates'
 check 'grep -q "subviews after stop: 0" smoke/host.txt' 'page removed when stopped'
 
-echo "== real screen saver engine"
-defaults -currentHost write com.apple.screensaver moduleDict -dict moduleName Backgrounds path "$HOME/Library/Screen Savers/Backgrounds.saver" type -int 0
-# Since macOS 14 the choice lives in the wallpaper store, as the "Idle" part of each entry.
-STORE="$HOME/Library/Application Support/com.apple.wallpaper/Store/Index.plist"
-python3 - "$STORE" <<'PY'
-import datetime, os, plistlib, sys
-p = sys.argv[1]
-d = plistlib.load(open(p, 'rb')) if os.path.exists(p) else {}
-print('store before:', {k: (list(v) if isinstance(v, dict) else v) for k, v in d.items()})
-url = 'file://' + os.path.expanduser('~/Library/Screen%20Savers/Backgrounds.saver')
-now = datetime.datetime.now()
-idle = {'Content': {'Choices': [{'Configuration': plistlib.dumps({'module': {'relative': url}}, fmt=plistlib.FMT_BINARY),
-                                 'Files': [], 'Provider': 'com.apple.wallpaper.choice.screen-saver'}], 'Shuffle': '$null'},
-        'LastSet': now, 'LastUse': now}
-def everywhere(n):   # per-display and per-Space entries override the general ones
-    if not isinstance(n, dict): return
-    if 'Linked' in n: n['Desktop'] = n.pop('Linked'); n['Type'] = 'individual'; n['Idle'] = idle
-    if 'Idle' in n: n['Idle'] = idle
-    for k, v in n.items():
-        if k not in ('Idle', 'Desktop'): everywhere(v)
-everywhere(d)
-os.makedirs(os.path.dirname(p), exist_ok=True)
-plistlib.dump(d, open(p, 'wb'), fmt=plistlib.FMT_BINARY)
-PY
-killall -9 WallpaperAgent 2>/dev/null; sleep 5   # -9: a polite stop lets it write its old choice back
-cat > /tmp/store.py <<'PY'
-import plistlib, sys
-def show(n, path=''):
-    if not isinstance(n, dict): return
-    for k, v in n.items():
-        if k in ('Idle', 'Linked'):
-            for c in v.get('Content', {}).get('Choices', []):
-                try: cfg = plistlib.loads(c['Configuration'])
-                except Exception as e: cfg = c.get('Configuration')
-                print('  store', path + '/' + k, c.get('Provider'), str(cfg)[:160], [x for x in v['Content'] if x != 'Choices'])
-        elif k != 'Desktop': show(v, path + '/' + str(k)[:8])
-show(plistlib.load(open(sys.argv[1], 'rb')))
-PY
-echo "store after:"; python3 /tmp/store.py "$STORE"
-open -a /System/Library/CoreServices/ScreenSaverEngine.app
-sleep 14
-ps ax | grep -i "[s]creensaver" | tee smoke/ps-running.txt
-screencapture -x smoke/2-engine.png
-# Dismiss it the way a key press does: ask the login window to stop it.
-cat > /tmp/stop.swift <<'EOF'
-import Foundation
-let h = dlopen("/System/Library/PrivateFrameworks/login.framework/Versions/Current/login", RTLD_NOW)
-guard let s = dlsym(h, "SACScreenSaverStopNow") else { print("no stop function"); exit(1) }
-print("stop returned", unsafeBitCast(s, to: (@convention(c) () -> Int32).self)())
-EOF
-swiftc -o /tmp/stop /tmp/stop.swift && /tmp/stop; T0=$(date +%s)
-for i in $(seq 1 25); do pgrep -f 'MacOS/legacyScreenSaver' >/dev/null || break; sleep 1; done
-echo "host process gone after $(( $(date +%s) - T0 )) s (gives up at 25)"
-screencapture -x smoke/3-stopped.png
-echo "-- after stopping:"; ps ax | grep -i "[s]creensaver" | tee smoke/ps-stopped.txt
-echo "-- engine decisions:"; /usr/bin/log show --last 1m --info --style compact --predicate '(process CONTAINS[c] "ScreenSaver" OR process CONTAINS "Wallpaper") AND (eventMessage CONTAINS[c] "saver" OR eventMessage CONTAINS[c] "module" OR eventMessage CONTAINS[c] "idle")' 2>/dev/null | grep -viE "xpc connection|TCC|runningboard" | cut -c1-330 | head -45 | sed 's/^/LOG /'
-/usr/bin/log show --last 2m --style compact --predicate 'eventMessage CONTAINS "BackgroundsSaver" OR (process BEGINSWITH "legacyScreenSaver" AND messageType >= error)' > smoke/engine-log.txt 2>/dev/null
-grep "legacyScreenSaver.*BackgroundsSaver" smoke/engine-log.txt | cut -c12-300 | sed 's/^/SAVER /'
-check 'grep legacyScreenSaver smoke/engine-log.txt | grep -q "fps"' 'real engine: our saver ran in the macOS host'
-check 'grep legacyScreenSaver smoke/engine-log.txt | grep -Eq "Room \| your settings \| [1-9][0-9]* fps"' 'real engine: reads settings and animates'
+
+echo "== real screen saver engine: Flow"
+T=$(now); engine; sleep 9; M=$(moves 4); cp /tmp/m2.png smoke/2-engine.png
+/tmp/stop; check 'gone' 'nothing left running after it is dismissed'
+L="$(saverlog "$T")"; echo "$L" | cut -c1-260; echo "moved: $M %"
+check 'echo "$L" | grep -Eq "Flow \| your settings \| [1-9][0-9]+ fps"' 'plays the wallpaper chosen in the app'
+check 'above "$M" 1' "Flow moves ($M % of the picture changed in 4 s)"
+
+if [ -n "${ALL:-}" ]; then
+  echo "== every wallpaper, as Try as screen saver plays it"
+  for d in "$HOME/Pictures/Backgrounds"/*/; do
+    n="$(basename "$d")"; python3 /tmp/config.py "$n"; T=$(now); engine; sleep 7; M=$(moves 2); /tmp/stop >/dev/null; gone
+    F="$(saverlog "$T" | grep "| $n | your settings" | grep -oE "[0-9]+ fps" | tail -1)"
+    check '[ -n "$F" ] && [ "${F% fps}" -ge 10 ] && above "$M" 0' "$n: ${F:-not shown}, $M % changed in 2 s"
+  done
+fi
+
+echo "== turning it off and on again"
+turn off; echo "off:"; python3 /tmp/store.py show "$STORE"
+check '[ "$(python3 /tmp/store.py show "$STORE")" = "$(python3 /tmp/store.py show /tmp/before.plist)" ]' 'the earlier screen saver is back'
+turn on
+check 'python3 /tmp/store.py show "$STORE" | grep Idle | grep -q Backgrounds.saver' 'on again'
+pkill -x Backgrounds; sleep 1; open "$APP"; sleep 8      # a normal start, as after a login
+
+echo "== starts by itself when the Mac is not used"
+defaults -currentHost write com.apple.screensaver idleTime -int 60
+T=$(now); sleep 85; L="$(saverlog "$T")"; echo "$L" | head -3 | cut -c1-200
+check 'echo "$L" | grep -q loading' 'started after 1 minute without input'
+/tmp/stop; gone; defaults -currentHost write com.apple.screensaver idleTime -int 1200
+
+echo "== locking the Mac (last: it stays locked)"
+sed 's/SACScreenSaverStopNow/SACLockScreenImmediate/; s/stop returned/lock returned/' /tmp/stop.swift > /tmp/lock.swift
+swiftc -o /tmp/lock /tmp/lock.swift
+T=$(now); /tmp/lock; sleep 12; M=$(moves 4); cp /tmp/m2.png smoke/3-locked.png
+L="$(saverlog "$T")"; echo "$L" | cut -c1-260
+/usr/bin/log show --start "$T" --style compact --predicate 'process == "Backgrounds" AND eventMessage CONTAINS "Backgrounds:"' 2>/dev/null | tail -4
+check 'echo "$L" | grep -q loading' 'the app starts it as soon as the Mac is locked'
+check 'above "$M" 1' "the lock screen moves ($M % changed in 4 s)"
+
 # small copies in the log, readable without downloading the artifact
-for f in 1-window 2-engine 3-stopped; do
+for f in 1-window 2-engine 3-locked; do
   sips -Z 900 -s format jpeg -s formatOptions 55 "smoke/$f.png" --out "/tmp/$f.jpg" >/dev/null && { echo "IMG $f"; base64 -b 4000 -i "/tmp/$f.jpg" | sed 's/^/B64 /'; echo "END $f"; }
 done
-check 'grep -q "BackgroundsSaver: stopAnimation\|BackgroundsSaver: com.apple.screensaver" smoke/engine-log.txt' 'real engine: saver is told to stop'
-check '! grep -q legacyScreenSaver smoke/ps-stopped.txt' 'real engine: nothing left running afterwards'
 [ $fail -gt 0 ] && { echo "$fail FAILED"; exit 1; }
 echo "all passed"

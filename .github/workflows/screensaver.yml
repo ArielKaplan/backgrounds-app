@@ -1,10 +1,10 @@
-name: Screen saver (test)
+name: Screen saver
 
-# Builds the experimental macOS screen saver and runs it on real macOS versions. Separate from the app's releases.
+# Turns the Mac screen saver on through the built app and runs it in macOS's own engine on real macOS versions.
 on:
   push:
     branches: ['**']
-    paths: ['screensaver/**', '.github/workflows/screensaver.yml']
+    paths: ['screensaver/**', 'app/mac/**', '.github/workflows/screensaver.yml']
 
 jobs:
   saver:
@@ -13,14 +13,13 @@ jobs:
       matrix:
         os: [macos-15-intel, macos-15, macos-26]   # Intel comes from a separate, usually less busy pool
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 15
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
       - name: Build
-        run: bash screensaver/build.sh
-      - uses: actions/upload-artifact@v4
-        with: { name: 'Backgrounds-screensaver-${{ matrix.os }}', path: screensaver/build/Backgrounds-screensaver.zip, retention-days: 90 }
+        run: app/mac/build.sh
       - name: Run it
+        env: { ALL: "${{ matrix.os == 'macos-26' && '1' || '' }}" }
         run: bash screensaver/test.sh
       - uses: actions/upload-artifact@v4
         if: always()
