@@ -182,13 +182,12 @@ for (const scheme of ['light', 'dark']) {
   await page.check('#g-saver', { force: true });
   ok((await page.textContent('#saver-status')).includes('One moment') && await page.isDisabled('#g-saver'), 'switch shows it is working');
   await wait(500);
-  ok(await page.isVisible('#saver-more') && await page.isChecked('#g-saver') && await page.isChecked('#g-saverlock'), 'turned on, starting on lock by default');
+  ok(await page.isVisible('#saver-more') && await page.isChecked('#g-saver'), 'turned on, details shown');
   ok((await page.inputValue('#g-saverdelay')) === '1200', 'shows the current idle time');
   await page.selectOption('#g-saverdelay', '300');
-  await page.uncheck('#g-saverlock', { force: true });
+  await page.click('#saver-lock');
   await wait(100);
-  s = await lastSet();
-  ok(s.saverOnLock === false && await page.evaluate(() => window.__state.screenSaver.delay === 300), 'lock and idle time choices saved');
+  ok(await page.evaluate(() => window.__state.screenSaver.delay === 300 && window.__calls.some(c => c.cmd === 'lockScreen')), 'idle time saved, Lock now calls native');
   if (SHOTS) { await page.locator('#saver').scrollIntoViewIfNeeded(); await page.screenshot({ path: `${SHOTS}/settings-${scheme}-saver.png` }); }
   await page.click('#tab-wallpapers');
   await page.click('.item:has-text("Flow")');

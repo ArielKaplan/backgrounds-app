@@ -1,6 +1,6 @@
 #!/bin/bash
 # CI only (it changes the screen saver, and locks the Mac at the end): turns the screen saver on through the built
-# app, then checks it in macOS's own engine. PART (run side by side in CI): core, wallpapers, lock or menu.
+# app, then checks it in macOS's own engine. PART (run side by side in CI): core, wallpapers or menu.
 # Starting after the idle time can't be tested there: the CI Macs hold a "never sleep" assertion that also blocks it.
 set -u
 [ "${CI:-}" = true ] || { echo "CI only"; exit 1; }
@@ -71,7 +71,7 @@ shot() { screencapture -x "/tmp/$1.png"; sips -Z 900 -s format jpeg -s formatOpt
 
 echo "== turning it on in the app"
 mkdir -p "$(dirname "$CONFIG")"
-W=Flow; case "$PART" in lock|menu) W=Room;; esac
+W=Flow; case "$PART" in menu) W=Room;; esac
 echo '{"settings": {"wallpaper": "'$W'"}}' > "$CONFIG"
 echo "before:"; python3 /tmp/store.py show "$STORE"; cp "$STORE" /tmp/before.plist
 turn on
@@ -138,18 +138,6 @@ turn on
 check 'python3 /tmp/store.py show "$STORE" | grep Idle | grep -q Backgrounds.saver' 'on again'
 fi
 pkill -x Backgrounds; sleep 1; open "$APP"; sleep 8      # a normal start, as after a login
-
-if [ "$PART" = lock ]; then
-echo "== locking the Mac (last: it stays locked)"
-sed 's/SACScreenSaverStopNow/SACLockScreenImmediate/; s/stop returned/lock returned/' /tmp/stop.swift > /tmp/lock.swift
-swiftc -o /tmp/lock /tmp/lock.swift
-T=$(now); /tmp/lock; sleep 12; M=$(moves 4); shot 3-locked
-locked && echo 'locked: yes'; L="$(saverlog "$T")"; echo "$L" | cut -c1-260
-/usr/bin/log show --start "$T" --style compact --predicate 'process == "Backgrounds" AND eventMessage CONTAINS "Backgrounds:"' 2>/dev/null | tail -4
-/usr/bin/log show --start "$T" --info --debug --style compact --predicate 'process == "loginwindow" OR process == "ScreenSaverEngine"' 2>/dev/null | grep -iE "saver|lock" | cut -c12-260 | grep -v "xpc" | head -90 | sed 's/^/LW /'
-check 'echo "$L" | grep -q loading' 'the app starts it as soon as the Mac is locked'
-check 'above "$M" 1' "the lock screen moves ($M % changed in 4 s)"
-fi
 
 if [ "$PART" = menu ]; then
 echo "== Lock Screen in the app's menu (last: it stays locked)"

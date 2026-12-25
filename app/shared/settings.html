@@ -161,10 +161,9 @@
         <div class="help">Uses your wallpaper as the Mac’s screen saver, which also plays while the Mac is locked. Turning it off brings back the screen saver you had.</div></div>
       <div id="saver-error"></div>
       <div id="saver-more">
-        <div class="row"><label class="l" for="g-saverlock">Start as soon as I lock</label><div class="ctl"><label class="switch"><input type="checkbox" id="g-saverlock"><span></span></label></div>
-          <div class="help">Otherwise a locked Mac shows its still desktop picture until the time below has passed.</div></div>
-        <div class="row"><label class="l" for="g-saverdelay">Start when unused for</label><div class="ctl"><select id="g-saverdelay"></select></div></div>
-        <div class="actions"><button class="btn" id="saver-try">Try it now</button><span class="muted">Move the mouse or press a key to stop.</span></div>
+        <div class="row"><label class="l" for="g-saverdelay">Start when unused for</label><div class="ctl"><select id="g-saverdelay"></select></div>
+          <div class="help">To lock with the wallpaper playing right away, use <b>Lock now</b>, or <b>Lock Screen</b> in the Backgrounds menu. The Mac’s own lock shortcut shows your still desktop picture until this time has passed.</div></div>
+        <div class="actions"><button class="btn" id="saver-try">Try it now</button><button class="btn" id="saver-lock">Lock now</button><span class="muted">Move the mouse or press a key to stop.</span></div>
       </div>
     </div>
     <div class="card" id="updates">
@@ -309,7 +308,6 @@ function normalizeSettings(s) {
   if (!s.params || typeof s.params !== 'object') s.params = {};
   // Native code may round-trip booleans as 1/0.
   for (const k of ['pauseWhenCovered', 'autoUpdateCheck']) s[k] = typeof s[k] === 'number' ? !!s[k] : typeof s[k] === 'boolean' ? s[k] : true;
-  s.saverOnLock = s.saverOnLock === undefined ? true : !!s.saverOnLock;
   // Off unless turned on. (Replaces 1.0's "pauseOnBattery", which was on by default and is ignored.)
   s.freezeOnBattery = typeof s.freezeOnBattery === 'number' ? !!s.freezeOnBattery : s.freezeOnBattery === true;
   delete s.pauseOnBattery;
@@ -551,7 +549,6 @@ function renderSaver() {
   $('#g-saver').disabled = busy;
   $('#saver-status').textContent = busy ? 'One moment\u2026' : '';
   $('#saver-more').style.display = v.on && !busy ? '' : 'none';
-  $('#g-saverlock').checked = settings().saverOnLock;
   const box = $('#saver-error'); box.textContent = '';
   if (v.error && !busy) box.append(h('div', { class: 'note err' }, v.error));
   const sel = $('#g-saverdelay'), times = [60, 120, 300, 600, 1200, 1800, 3600];
@@ -628,7 +625,7 @@ $('#pause').onclick = () => { settings().paused = !settings().paused; save(); re
 $('#g-covered').onchange = e => { settings().pauseWhenCovered = e.target.checked; save(); };
 $('#g-battery').onchange = e => { settings().freezeOnBattery = e.target.checked; save(); renderHeader(); };
 $('#g-saver').onchange = e => { const enabled = e.target.checked; saverBusy = true; renderSaver(); Bridge.call('setScreenSaver', { enabled }).then(setSaver, err => { setSaver(); fail(err); }); };
-$('#g-saverlock').onchange = e => { settings().saverOnLock = e.target.checked; save(); };
+$('#saver-lock').onclick = () => Bridge.call('lockScreen').catch(fail);
 $('#g-saverdelay').onchange = e => Bridge.call('setScreenSaverDelay', { seconds: Number(e.target.value) }).then(setSaver).catch(fail);
 $('#saver-try').onclick = () => trySaver(null);
 $('#g-login').onchange = e => Bridge.call('setLaunchAtLogin', { enabled: e.target.checked })

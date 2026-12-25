@@ -51,6 +51,14 @@ It needs the Microsoft Edge WebView2 Runtime, which Windows 11 and up-to-date Wi
   - *Wallpapers folder* (default **Pictures/Backgrounds**): open it, change it, restore the built-in
     wallpapers, reload.
 
+### Screen saver and lock screen (Mac)
+
+Settings > General > **Play on the lock screen** installs `Backgrounds.saver` (source in `/screensaver`, shipped inside
+the app) and selects it in macOS (`app/mac/Sources/ScreenSaver.swift`). It plays the wallpaper and options chosen in the
+app. **Lock Screen** in the menu starts it and then locks, so it plays behind the password field; on a normal lock macOS
+shows the desktop picture until the idle time has passed, and apps can't change that. `screensaver/test.sh` checks all
+of this on real Macs in CI.
+
 ## Updates
 
 The apps check for a new version once a day (turn that off in **Settings › General › Updates**) and ask before

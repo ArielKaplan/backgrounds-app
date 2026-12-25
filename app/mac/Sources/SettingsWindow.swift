@@ -125,6 +125,9 @@ final class SettingsWindowController: NSObject, WKScriptMessageHandler, NSWindow
         case "previewScreenSaver":
             ScreenSaver.shared.preview(args["wallpaper"] as? String)
             reply(.success(nil))
+        case "lockScreen":
+            ScreenSaver.shared.lockScreen()
+            reply(.success(nil))
         case "openScreenSaverSettings":
             ScreenSaver.shared.openSettings()
             reply(.success(nil))

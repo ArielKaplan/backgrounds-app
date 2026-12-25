@@ -5,10 +5,10 @@ so write it for users. Add a new section at the top before tagging a release.
 
 ## 1.5.0
 Your wallpaper on the lock screen (Mac).
-- New switch in Settings, General: "Play on the lock screen". It sets your wallpaper as the Mac's screen saver and starts it as soon as you lock. Switching it off brings back the screen saver you had.
+- New switch in Settings, General: "Play on the lock screen". It sets your wallpaper as the Mac's screen saver, which also plays while the Mac is locked. Switching it off brings back the screen saver you had.
+- "Lock Screen" in the Backgrounds menu locks your Mac with the wallpaper already playing behind the password field. (The Mac's own lock shortcut first shows your still desktop picture.)
 - "Try as screen saver" on every wallpaper's page plays it full screen right away.
 - The screen saver follows whichever wallpaper and options you choose in the app, and is updated along with it.
-- Flow: fixed a black picture on some graphics chips.
 
 ## 1.4.0
 New places to go in three wallpapers. Pick them in each wallpaper's settings; what you have now stays the default.

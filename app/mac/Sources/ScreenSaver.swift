@@ -10,7 +10,6 @@ final class ScreenSaver: NSObject {
     private(set) var busy = false
     private(set) var error: String?
     private var running = false          // a screen saver is showing
-    private var locked = false
     private var lockWhenRunning = false
 
     private let fm = FileManager.default
@@ -46,7 +45,7 @@ final class ScreenSaver: NSObject {
             do { try copySaver() } catch { NSLog("Backgrounds: screen saver not updated: \(error)") }
         }
         // .deliverImmediately: otherwise these wait until this (background) app becomes active.
-        for name in ["com.apple.screensaver.didstart", "com.apple.screensaver.didstop", "com.apple.screenIsLocked", "com.apple.screenIsUnlocked"] {
+        for name in ["com.apple.screensaver.didstart", "com.apple.screensaver.didstop"] {
             DistributedNotificationCenter.default().addObserver(self, selector: #selector(systemEvent(_:)), name: Notification.Name(name),
                                                                 object: nil, suspensionBehavior: .deliverImmediately)
         }
@@ -55,21 +54,7 @@ final class ScreenSaver: NSObject {
     @objc private func systemEvent(_ note: Notification) {
         switch note.name.rawValue {
         case "com.apple.screensaver.didstart": running = true; lockIfAsked()
-        case "com.apple.screensaver.didstop": running = false
-        case "com.apple.screenIsUnlocked": locked = false
-        default: screenLocked()
-        }
-    }
-
-    /// A locked Mac shows the plain desktop picture until the idle time has passed; start playing at once instead.
-    private func screenLocked() {
-        locked = true
-        guard Store.shared.settings["saverOnLock"] as? Bool ?? true, isOn else { return }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in
-            guard let self = self, self.locked, !self.running, CGDisplayIsAsleep(CGMainDisplayID()) == 0 else { return }
-            NSLog("Backgrounds: locked, starting the screen saver")
-            // A locked Mac ignores ScreenSaverEngine.app; the login window has its own call for this.
-            if let start = Self.loginCall("SACScreenSaverStartNow") { NSLog("Backgrounds: start returned \(start())") } else { self.launchEngine() }
+        default: running = false
         }
     }
 
@@ -80,7 +65,8 @@ final class ScreenSaver: NSObject {
     }
 
     /// "Lock Screen" in the menu: starts the wallpaper first and locks over it, so it keeps playing behind the
-    /// password field. Locks after 3 s in any case, whether or not the screen saver came up.
+    /// password field. (On a normal lock macOS shows the desktop picture until the idle time has passed, and ignores
+    /// every way of starting a screen saver from outside.) Locks after 3 s in any case, whether or not the screen saver came up.
     func lockScreen() {
         lockWhenRunning = true
         guard isOn, !running else { lockIfAsked(); return }
