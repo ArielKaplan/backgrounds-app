@@ -97,12 +97,14 @@ let h = dlopen("/System/Library/PrivateFrameworks/login.framework/Versions/Curre
 guard let s = dlsym(h, "SACScreenSaverStopNow") else { print("no stop function"); exit(1) }
 print("stop returned", unsafeBitCast(s, to: (@convention(c) () -> Int32).self)())
 EOF
-swift /tmp/stop.swift; sleep 7
+swiftc -o /tmp/stop /tmp/stop.swift && /tmp/stop; T0=$(date +%s)
+for i in $(seq 1 25); do pgrep -f 'MacOS/legacyScreenSaver' >/dev/null || break; sleep 1; done
+echo "host process gone after $(( $(date +%s) - T0 )) s (gives up at 25)"
 screencapture -x smoke/3-stopped.png
 echo "-- after stopping:"; ps ax | grep -i "[s]creensaver" | tee smoke/ps-stopped.txt
 echo "-- engine decisions:"; /usr/bin/log show --last 1m --info --style compact --predicate '(process CONTAINS[c] "ScreenSaver" OR process CONTAINS "Wallpaper") AND (eventMessage CONTAINS[c] "saver" OR eventMessage CONTAINS[c] "module" OR eventMessage CONTAINS[c] "idle")' 2>/dev/null | grep -viE "xpc connection|TCC|runningboard" | cut -c1-330 | head -45 | sed 's/^/LOG /'
-/usr/bin/log show --last 1m --style compact --predicate 'eventMessage CONTAINS "BackgroundsSaver" OR (process BEGINSWITH "legacyScreenSaver" AND messageType >= error)' > smoke/engine-log.txt 2>/dev/null
-grep -v "host\[" smoke/engine-log.txt | cut -c1-300 | head -60
+/usr/bin/log show --last 2m --style compact --predicate 'eventMessage CONTAINS "BackgroundsSaver" OR (process BEGINSWITH "legacyScreenSaver" AND messageType >= error)' > smoke/engine-log.txt 2>/dev/null
+grep "legacyScreenSaver.*BackgroundsSaver" smoke/engine-log.txt | cut -c12-300 | sed 's/^/SAVER /'
 check 'grep legacyScreenSaver smoke/engine-log.txt | grep -q "fps"' 'real engine: our saver ran in the macOS host'
 check 'grep legacyScreenSaver smoke/engine-log.txt | grep -Eq "Room \| your settings \| [1-9][0-9]* fps"' 'real engine: reads settings and animates'
 # small copies in the log, readable without downloading the artifact
