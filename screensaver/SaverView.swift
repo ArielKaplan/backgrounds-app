@@ -1,6 +1,15 @@
 import AppKit
 import ScreenSaver
 import WebKit
+import os
+
+/// Readable in the system log (macOS 26 hides plain NSLog text): log show --predicate 'eventMessage CONTAINS "BackgroundsSaver"'
+private let logger = Logger(subsystem: "com.arielkaplan.backgrounds.screensaver", category: "saver")
+private func say(_ format: String, _ args: CVarArg...) {
+    let line = "BackgroundsSaver: " + String(format: format, arguments: args)
+    logger.notice("\(line, privacy: .public)")
+    if isatty(2) == 0, ProcessInfo.processInfo.processName == "host" { fputs(line + "\n", stderr) }   // the CI test window
+}
 
 /// Plays the wallpaper chosen in the Backgrounds app as a macOS screen saver (so it also runs while the Mac is
 /// locked, until a key is pressed). macOS loads this into its own sandboxed host process (legacyScreenSaver), so
@@ -58,19 +67,19 @@ final class BackgroundsSaverView: ScreenSaverView, WKNavigationDelegate {
 
     override func stopAnimation() {
         super.stopAnimation()
-        NSLog("BackgroundsSaver: stopAnimation")
+        say("stopAnimation")
         tearDown()
     }
 
     /// Since macOS 14 the host often keeps old savers alive (and drawing) after they are dismissed.
     /// Stop our page at once, and end the host process if nothing new has started a moment later.
     @objc private func saverStopped(_ note: Notification) {
-        NSLog("BackgroundsSaver: %@", note.name.rawValue)
+        say("%@", note.name.rawValue)
         guard !small else { return }
         tearDown()
         DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
             if Self.running == 0, ProcessInfo.processInfo.processName.hasPrefix("legacyScreenSaver") {
-                NSLog("BackgroundsSaver: ending the host process")
+                say("ending the host process")
                 exit(0)
             }
         }
@@ -113,13 +122,13 @@ final class BackgroundsSaverView: ScreenSaverView, WKNavigationDelegate {
             parts.percentEncodedFragment = c.hash
             url = parts.url ?? c.file
         }
-        NSLog("BackgroundsSaver: loading %@ (%@)", url.absoluteString, c.source)
+        say("loading %@ (%@)", url.absoluteString, c.source)
         wv.loadFileURL(url, allowingReadAccessTo: c.root)
         showLabel()
     }
 
     private func useFallback(_ why: String) {
-        NSLog("BackgroundsSaver: load failed: %@", why)
+        say("load failed: %@", why)
         guard !triedFallback, webView != nil else { return }
         triedFallback = true
         load(Choice.bundled(id: choice?.id, hash: choice?.hash ?? "", why: "built-in copy, load failed: \(why)"))
@@ -175,7 +184,7 @@ final class BackgroundsSaverView: ScreenSaverView, WKNavigationDelegate {
             let rate = Int(((n - self.lastFrames) / max(0.1, now.timeIntervalSince(self.lastProbe))).rounded())
             self.lastFrames = n; self.lastProbe = now; self.probes += 1
             self.setLabel("\(rate) fps")
-            NSLog("BackgroundsSaver: %@", self.label.stringValue)
+            say("%@", self.label.stringValue)
             if self.probes >= 10 { self.probe?.invalidate(); self.probe = nil; self.label.removeFromSuperview() }
         }
     }
@@ -197,7 +206,7 @@ struct Choice {
         let config = home.appendingPathComponent("Library/Application Support/Backgrounds/config.json")
         let data: Data
         do { data = try Data(contentsOf: config) } catch {
-            NSLog("BackgroundsSaver: config: %@", error.localizedDescription)
+            say("config: %@", error.localizedDescription)
             return bundled(id: nil, hash: "", why: "built-in copy, can't read app settings")
         }
         let cfg = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:]
@@ -214,7 +223,7 @@ struct Choice {
         let item = folder.appendingPathComponent(id)
         let file = ["html", "htm"].contains(item.pathExtension.lowercased()) ? item : item.appendingPathComponent("index.html")
         do { _ = try Data(contentsOf: file) } catch {
-            NSLog("BackgroundsSaver: wallpaper: %@", error.localizedDescription)
+            say("wallpaper: %@", error.localizedDescription)
             return bundled(id: id, hash: hash, why: "built-in copy, can't read wallpapers folder")
         }
         return Choice(id: id, file: file, root: folder, hash: hash, source: "your settings")
