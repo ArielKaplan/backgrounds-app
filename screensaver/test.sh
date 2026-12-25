@@ -1,6 +1,6 @@
 #!/bin/bash
 # CI only (it changes the screen saver, and locks the Mac at the end): turns the screen saver on through the built
-# app, then checks it in macOS's own engine. PART (run side by side in CI): core, wallpapers or menu.
+# app, then checks it in macOS's own engine. PART (run side by side in CI): core, wallpapers, menu or still.
 # Starting after the idle time can't be tested there: the CI Macs hold a "never sleep" assertion that also blocks it.
 set -u
 [ "${CI:-}" = true ] || { echo "CI only"; exit 1; }
@@ -142,6 +142,23 @@ turn on
 check 'python3 /tmp/store.py show "$STORE" | grep Idle | grep -q Backgrounds.saver' 'on again'
 fi
 pkill -x Backgrounds; sleep 1; open "$APP"; sleep 8      # a normal start, as after a login
+
+if [ "$PART" = still ]; then
+echo "== matching still as the desktop picture"
+match() { pkill -x Backgrounds; sleep 2; open "$APP" --args --match-desktop "$1"; sleep 18; }
+python3 /tmp/store.py desktops "$STORE" > /tmp/d0
+match on; ls -l "$HOME/Library/Application Support/Backgrounds/Stills"; python3 /tmp/store.py desktops "$STORE" | tee /tmp/d1
+check 'grep -q Backgrounds/Stills /tmp/d1' 'macOS uses the still'
+check 'python3 /tmp/store.py show "$STORE" | grep Idle | grep -q Backgrounds.saver' 'screen saver still selected'
+match off; python3 /tmp/store.py desktops "$STORE" | tee /tmp/d2
+check 'diff /tmp/d0 /tmp/d2' 'turning it off brings back the earlier desktop picture'
+match on
+sed 's/SACScreenSaverStopNow/SACLockScreenImmediate/; s/stop returned/lock returned/' /tmp/stop.swift > /tmp/lock.swift
+swiftc -o /tmp/lock /tmp/lock.swift; /tmp/lock; sleep 8; shot 6-still
+B=$(/tmp/venv/bin/python -c "from PIL import Image; d=Image.open('/tmp/6-still.png').convert('L').resize((96,60)).crop((0,20,96,45)).tobytes(); print(round(100*sum(v>12 for v in d)/len(d)))")
+check 'locked' 'locked the normal way'
+check 'above "$B" 40' "the lock screen shows the wallpaper's still ($B % of it is picture, not black)"
+fi
 
 if [ "$PART" = menu ]; then
 echo "== Lock Screen in the app's menu (last: it stays locked)"

@@ -3,6 +3,9 @@
 Release notes for Backgrounds. The section for a version is shown in the app when that update is offered,
 so write it for users. Add a new section at the top before tagging a release.
 
+## 1.5.1
+- New switch in Settings, General: "Match the still picture" (Mac). The Mac's own Lock Screen shows a still of your wallpaper, instead of an old desktop picture, until the screen saver starts. Switching it off brings back the picture you had.
+
 ## 1.5.0
 Your wallpaper on the lock screen (Mac).
 - New switch in Settings, General: "Play on the lock screen". It sets your wallpaper as the Mac's screen saver, which also plays while the Mac is locked. Switching it off brings back the screen saver you had.

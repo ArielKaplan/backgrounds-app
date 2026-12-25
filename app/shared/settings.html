@@ -159,11 +159,13 @@
       <h3>Screen saver &amp; lock screen</h3>
       <div class="row"><label class="l" for="g-saver">Play on the lock screen</label><div class="ctl"><label class="switch"><input type="checkbox" id="g-saver"><span></span></label><span class="muted" id="saver-status"></span></div>
         <div class="help">Uses your wallpaper as the Mac’s screen saver, which also plays while the Mac is locked. Turning it off brings back the screen saver you had.</div></div>
+      <div class="row"><label class="l" for="g-match">Match the still picture</label><div class="ctl"><label class="switch"><input type="checkbox" id="g-match"><span></span></label><span class="muted" id="match-status"></span></div>
+        <div class="help">Replaces your macOS desktop picture with a still of your wallpaper. The Mac’s own Lock Screen shows that picture until the screen saver starts. Turning it off brings back the picture you had.</div></div>
       <div id="saver-error"></div>
       <div id="saver-more">
         <div class="row"><label class="l" for="g-saverdelay">Start when unused for</label><div class="ctl"><select id="g-saverdelay"></select></div>
-          <div class="help">To lock with the wallpaper playing right away, use <b>Lock now</b>, or <b>Lock Screen</b> in the Backgrounds menu. The Mac’s own lock shortcut shows your still desktop picture until this time has passed.</div></div>
-        <div class="actions"><button class="btn" id="saver-try">Try it now</button><button class="btn" id="saver-lock">Lock now</button><span class="muted">Move the mouse or press a key to stop.</span></div>
+          <div class="help">To lock with the wallpaper playing right away, use the button below, or <b>Lock Screen</b> in the Backgrounds icon’s menu (near the clock), not the one in the Apple menu.</div></div>
+        <div class="actions"><button class="btn" id="saver-try">Try it now</button><button class="btn" id="saver-lock">Lock with it playing</button><span class="muted">Move the mouse or press a key to stop.</span></div>
       </div>
     </div>
     <div class="card" id="updates">
@@ -539,7 +541,7 @@ function renderGeneral() {
   $('#version').textContent = 'Backgrounds ' + (S.version || '') + ' · ' + (S.platform === 'mac' ? 'macOS' : S.platform === 'windows' ? 'Windows' : S.platform || '');
 }
 // Mac only: the state has no screenSaver on Windows
-let saverBusy = false;
+let saverBusy = false, matchBusy = false;
 function renderSaver() {
   const v = S.screenSaver;
   $('#saver').style.display = v && v.available ? '' : 'none';
@@ -550,6 +552,11 @@ function renderSaver() {
   $('#saver-status').textContent = busy ? 'One moment\u2026' : '';
   $('#saver-more').style.display = v.on && !busy ? '' : 'none';
   const box = $('#saver-error'); box.textContent = '';
+  const m = S.matchDesktop || {}, mBusy = matchBusy || m.busy;
+  if (!matchBusy) $('#g-match').checked = !!m.on;
+  $('#g-match').disabled = mBusy;
+  $('#match-status').textContent = mBusy ? 'One moment\u2026' : '';
+  if (m.error && !mBusy) box.append(h('div', { class: 'note err' }, m.error));
   if (v.error && !busy) box.append(h('div', { class: 'note err' }, v.error));
   const sel = $('#g-saverdelay'), times = [60, 120, 300, 600, 1200, 1800, 3600];
   if (v.delay > 0 && !times.includes(v.delay)) times.push(v.delay);
@@ -625,6 +632,7 @@ $('#pause').onclick = () => { settings().paused = !settings().paused; save(); re
 $('#g-covered').onchange = e => { settings().pauseWhenCovered = e.target.checked; save(); };
 $('#g-battery').onchange = e => { settings().freezeOnBattery = e.target.checked; save(); renderHeader(); };
 $('#g-saver').onchange = e => { const enabled = e.target.checked; saverBusy = true; renderSaver(); Bridge.call('setScreenSaver', { enabled }).then(setSaver, err => { setSaver(); fail(err); }); };
+$('#g-match').onchange = e => { const enabled = e.target.checked; matchBusy = true; renderSaver(); Bridge.call('setMatchDesktop', { enabled }).then(m => { matchBusy = false; if (m) S.matchDesktop = m; renderSaver(); }, err => { matchBusy = false; renderSaver(); fail(err); }); };
 $('#saver-lock').onclick = () => Bridge.call('lockScreen').catch(fail);
 $('#g-saverdelay').onchange = e => Bridge.call('setScreenSaverDelay', { seconds: Number(e.target.value) }).then(setSaver).catch(fail);
 $('#saver-try').onclick = () => trySaver(null);

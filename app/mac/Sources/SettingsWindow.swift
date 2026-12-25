@@ -125,6 +125,8 @@ final class SettingsWindowController: NSObject, WKScriptMessageHandler, NSWindow
         case "previewScreenSaver":
             ScreenSaver.shared.preview(args["wallpaper"] as? String)
             reply(.success(nil))
+        case "setMatchDesktop":
+            DesktopStill.shared.set(args["enabled"] as? Bool ?? false) { reply(.success(DesktopStill.shared.stateJSON())) }
         case "lockScreen":
             ScreenSaver.shared.lockScreen()
             reply(.success(nil))
@@ -199,6 +201,7 @@ final class SettingsWindowController: NSObject, WKScriptMessageHandler, NSWindow
             "onBattery": WallpaperManager.shared.onBattery,
             "update": Updater.shared.stateJSON(),
             "screenSaver": ScreenSaver.shared.stateJSON(),
+            "matchDesktop": DesktopStill.shared.stateJSON(),
         ]
     }
 }

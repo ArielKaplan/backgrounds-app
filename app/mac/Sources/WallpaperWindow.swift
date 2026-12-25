@@ -209,6 +209,13 @@ final class WallpaperWindow: NSWindow, WKNavigationDelegate {
         DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
     }
 
+    /// The picture showing now, or nil while the page is hidden or still loading.
+    func still(_ done: @escaping (NSImage?) -> Void) {
+        if frozen, let image = freezeView.image { done(image); return }
+        guard let wv = webView, incoming == nil, !isPausedNow else { done(nil); return }
+        wv.takeSnapshot(with: nil) { image, _ in done(image) }
+    }
+
     private func dropFrozenFrame() {
         freezeView.removeFromSuperview()
         freezeView.image = nil

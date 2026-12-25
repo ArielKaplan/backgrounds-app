@@ -16,9 +16,8 @@ final class ScreenSaver: NSObject {
     private var home: URL { fm.homeDirectoryForCurrentUser }
     private var bundled: URL? { Bundle.main.url(forResource: "Backgrounds", withExtension: "saver") }
     private var installed: URL { home.appendingPathComponent("Library/Screen Savers/Backgrounds.saver") }
-    private var storeURL: URL { home.appendingPathComponent("Library/Application Support/com.apple.wallpaper/Store/Index.plist") }
     private var backupURL: URL { Store.shared.supportDir.appendingPathComponent("screensaver-backup.plist") }
-    private var usesStore: Bool { ProcessInfo.processInfo.operatingSystemVersion.majorVersion >= 14 }
+    private var usesStore: Bool { WallpaperStore.used }
     private static let bundleID = "com.arielkaplan.backgrounds.screensaver"
     private static let provider = "com.apple.wallpaper.choice.screen-saver"
 
@@ -26,7 +25,7 @@ final class ScreenSaver: NSObject {
 
     var isOn: Bool {
         guard fm.fileExists(atPath: installed.path) else { return false }
-        if usesStore { return readStore().map { Self.containsOurs($0) } ?? false }
+        if usesStore { return WallpaperStore.read().map { Self.containsOurs($0) } ?? false }
         return ((pref("moduleDict") as? [String: Any])?["path"] as? String) == installed.path
     }
 
@@ -93,7 +92,7 @@ final class ScreenSaver: NSObject {
             }
             setLegacyChoice(on)
             guard usesStore else { done(); return }
-            guard let before = try? Data(contentsOf: storeURL), let root = Self.parse(before) else {
+            guard let before = try? Data(contentsOf: WallpaperStore.url), let root = WallpaperStore.parse(before) else {
                 if on { throw UpdateError("macOS's screen saver setting couldn't be read") }
                 done(); return
             }
@@ -101,10 +100,9 @@ final class ScreenSaver: NSObject {
                 if !Self.containsOurs(root) { try before.write(to: backupURL, options: .atomic) }
                 Self.select(root, idle: Self.idle(installed))
             } else {
-                Self.restore(root, from: (try? Data(contentsOf: backupURL)).flatMap(Self.parse))
+                Self.restore(root, from: (try? Data(contentsOf: backupURL)).flatMap(WallpaperStore.parse))
             }
-            try PropertyListSerialization.data(fromPropertyList: root, format: .binary, options: 0).write(to: storeURL, options: .atomic)
-            restartAgent()
+            try WallpaperStore.write(root)
             busy = true
             // macOS replaces a store it doesn't like with its defaults: look again once it has read it.
             DispatchQueue.main.asyncAfter(deadline: .now() + 4) { [weak self] in
@@ -112,8 +110,8 @@ final class ScreenSaver: NSObject {
                 self.busy = false
                 if self.isOn != on {
                     NSLog("Backgrounds: macOS did not keep the screen saver choice")
-                    try? before.write(to: self.storeURL, options: .atomic)
-                    self.restartAgent()
+                    try? before.write(to: WallpaperStore.url, options: .atomic)
+                    WallpaperStore.restartAgent()
                     self.needsHand(on)
                 }
                 done(); self.onChange?()
@@ -204,16 +202,7 @@ final class ScreenSaver: NSObject {
         return p.terminationStatus
     }
 
-    /// macOS restarts it at once. -9: asked politely, it first writes its old choice back.
-    private func restartAgent() { run("/usr/bin/killall", ["-9", "WallpaperAgent"]) }
-
     // MARK: the wallpaper store
-
-    private func readStore() -> NSMutableDictionary? { (try? Data(contentsOf: storeURL)).flatMap(Self.parse) }
-
-    private static func parse(_ data: Data) -> NSMutableDictionary? {
-        (try? PropertyListSerialization.propertyList(from: data, options: .mutableContainers, format: nil)) as? NSMutableDictionary
-    }
 
     private static func idle(_ saver: URL) -> NSDictionary {
         let cfg = try? PropertyListSerialization.data(fromPropertyList: ["module": ["relative": saver.absoluteString.hasSuffix("/")
@@ -233,15 +222,8 @@ final class ScreenSaver: NSObject {
         }
     }
 
-    private static func children(_ n: NSMutableDictionary) -> [(String, NSMutableDictionary)] {
-        n.compactMap { k, v in
-            guard let k = k as? String, !["Idle", "Desktop", "Linked"].contains(k), let d = v as? NSMutableDictionary else { return nil }
-            return (k, d)
-        }
-    }
-
     private static func containsOurs(_ n: NSMutableDictionary) -> Bool {
-        isOurs(n["Idle"]) || children(n).contains { containsOurs($0.1) }
+        isOurs(n["Idle"]) || WallpaperStore.children(n).contains { containsOurs($0.1) }
     }
 
     /// Per-display and per-Space entries override the general ones, so all of them are set.
@@ -250,7 +232,7 @@ final class ScreenSaver: NSObject {
             n["Desktop"] = both; n["Type"] = "individual"; n["Idle"] = idle
             n.removeObject(forKey: "Linked")
         } else if n["Idle"] != nil { n["Idle"] = idle }
-        for (_, c) in children(n) { select(c, idle: idle) }
+        for (_, c) in WallpaperStore.children(n) { select(c, idle: idle) }
     }
 
     /// Puts back what each entry had. The desktop picture is left as it is now, in case it was changed since.
@@ -258,7 +240,7 @@ final class ScreenSaver: NSObject {
         func anyIdle(_ n: NSMutableDictionary?) -> Any? {
             guard let n = n else { return nil }
             if let i = n["Idle"] ?? n["Linked"], !isOurs(i) { return i }
-            for (_, c) in children(n) { if let i = anyIdle(c) { return i } }
+            for (_, c) in WallpaperStore.children(n) { if let i = anyIdle(c) { return i } }
             return nil
         }
         let general = anyIdle(old)
@@ -269,7 +251,7 @@ final class ScreenSaver: NSObject {
                     n.removeObject(forKey: "Idle"); n.removeObject(forKey: "Desktop")
                 } else if let was = o?["Idle"] ?? o?["Linked"] ?? general ?? n["Desktop"] { n["Idle"] = was }
             }
-            for (k, c) in children(n) { walk(c, o?[k] as? NSMutableDictionary) }
+            for (k, c) in WallpaperStore.children(n) { walk(c, o?[k] as? NSMutableDictionary) }
         }
         walk(root, old)
     }

@@ -76,7 +76,10 @@ final class WallpaperManager {
             win.tearDown()
             windows.removeValue(forKey: id)
         }
+        DesktopStill.shared.schedule()
     }
+
+    func window(_ screenID: String) -> WallpaperWindow? { windows[screenID] }
 
     /// Loads a wallpaper once with extra options (e.g. "reset"), on every screen that shows it.
     func reloadOnce(_ wallpaperID: String, extra: String) -> Int {

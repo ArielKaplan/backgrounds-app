@@ -27,12 +27,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             SettingsWindowController.shared.pushState()
         }
         ScreenSaver.shared.start()
+        DesktopStill.shared.onChange = { SettingsWindowController.shared.pushState() }
+        DesktopStill.shared.start()
         // `open Backgrounds.app --args --screen-saver on|off`: same as the switch in the settings (used by the tests).
         let args = CommandLine.arguments
         if let i = args.firstIndex(of: "--screen-saver"), i + 1 < args.count {
             ScreenSaver.shared.set(args[i + 1] == "on") { NSLog("Backgrounds: screen saver \(ScreenSaver.shared.stateJSON())") }
         }
 
+        if let i = args.firstIndex(of: "--match-desktop"), i + 1 < args.count {
+            DesktopStill.shared.set(args[i + 1] == "on") { NSLog("Backgrounds: matching still \(DesktopStill.shared.stateJSON())") }
+        }
         if args.contains("--lock") { DispatchQueue.main.asyncAfter(deadline: .now() + 5) { ScreenSaver.shared.lockScreen() } }
 
         // Updates: check shortly after start, then hourly (it only goes to the network once a day).
