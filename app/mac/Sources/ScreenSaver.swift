@@ -11,6 +11,7 @@ final class ScreenSaver: NSObject {
     private(set) var error: String?
     private var running = false          // a screen saver is showing
     private var locked = false
+    private var lockWhenRunning = false
 
     private let fm = FileManager.default
     private var home: URL { fm.homeDirectoryForCurrentUser }
@@ -53,7 +54,7 @@ final class ScreenSaver: NSObject {
 
     @objc private func systemEvent(_ note: Notification) {
         switch note.name.rawValue {
-        case "com.apple.screensaver.didstart": running = true
+        case "com.apple.screensaver.didstart": running = true; lockIfAsked()
         case "com.apple.screensaver.didstop": running = false
         case "com.apple.screenIsUnlocked": locked = false
         default: screenLocked()
@@ -76,6 +77,22 @@ final class ScreenSaver: NSObject {
         guard let lib = dlopen("/System/Library/PrivateFrameworks/login.framework/Versions/Current/login", RTLD_NOW),
               let f = dlsym(lib, name) else { return nil }
         return unsafeBitCast(f, to: (@convention(c) () -> Int32).self)
+    }
+
+    /// "Lock Screen" in the menu: starts the wallpaper first and locks over it, so it keeps playing behind the
+    /// password field. Locks after 3 s in any case, whether or not the screen saver came up.
+    func lockScreen() {
+        lockWhenRunning = true
+        guard isOn, !running else { lockIfAsked(); return }
+        Store.shared.setExtra("screenSaverPreview", nil)
+        launchEngine()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in self?.lockIfAsked() }
+    }
+
+    private func lockIfAsked() {
+        guard lockWhenRunning else { return }
+        lockWhenRunning = false
+        if let lock = Self.loginCall("SACLockScreenImmediate") { NSLog("Backgrounds: lock returned \(lock())") }
     }
 
     // MARK: actions

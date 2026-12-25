@@ -22,13 +22,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         WallpaperManager.shared.apply()
 
-        ScreenSaver.shared.onChange = { SettingsWindowController.shared.pushState() }
+        ScreenSaver.shared.onChange = { [weak self] in
+            self?.rebuildMenu()
+            SettingsWindowController.shared.pushState()
+        }
         ScreenSaver.shared.start()
         // `open Backgrounds.app --args --screen-saver on|off`: same as the switch in the settings (used by the tests).
         let args = CommandLine.arguments
         if let i = args.firstIndex(of: "--screen-saver"), i + 1 < args.count {
             ScreenSaver.shared.set(args[i + 1] == "on") { NSLog("Backgrounds: screen saver \(ScreenSaver.shared.stateJSON())") }
         }
+
+        if args.contains("--lock") { DispatchQueue.main.asyncAfter(deadline: .now() + 5) { ScreenSaver.shared.lockScreen() } }
 
         // Updates: check shortly after start, then hourly (it only goes to the network once a day).
         Updater.shared.onChange = { [weak self] in
@@ -171,6 +176,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         else if WallpaperManager.shared.pausedByBattery { pauseTitle = "Pause (frozen on battery)" }
         else { pauseTitle = "Pause" }
         menu.addItem(withTitle: pauseTitle, action: #selector(togglePause), keyEquivalent: "").target = self
+        if ScreenSaver.shared.isOn {
+            menu.addItem(withTitle: "Lock Screen", action: #selector(lockScreen), keyEquivalent: "").target = self
+        }
         menu.addItem(withTitle: "Reload", action: #selector(reload), keyEquivalent: "r").target = self
         menu.addItem(.separator())
         menu.addItem(withTitle: "Settings…", action: #selector(openSettings), keyEquivalent: ",").target = self
@@ -193,6 +201,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         Store.shared.paused.toggle()
         changed()
     }
+
+    @objc private func lockScreen() { ScreenSaver.shared.lockScreen() }
 
     @objc private func reload() {
         WallpaperManager.shared.apply(force: true)

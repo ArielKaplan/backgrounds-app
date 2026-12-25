@@ -1,6 +1,6 @@
 #!/bin/bash
 # CI only (it changes the screen saver, and locks the Mac at the end): turns the screen saver on through the built
-# app, then checks it in macOS's own engine. PART (run side by side in CI): core, wallpapers or lock.
+# app, then checks it in macOS's own engine. PART (run side by side in CI): core, wallpapers, lock or menu.
 # Starting after the idle time can't be tested there: the CI Macs hold a "never sleep" assertion that also blocks it.
 set -u
 [ "${CI:-}" = true ] || { echo "CI only"; exit 1; }
@@ -71,7 +71,7 @@ shot() { screencapture -x "/tmp/$1.png"; sips -Z 900 -s format jpeg -s formatOpt
 
 echo "== turning it on in the app"
 mkdir -p "$(dirname "$CONFIG")"
-W=Flow; [ "$PART" = lock ] && W=Room
+W=Flow; case "$PART" in lock|menu) W=Room;; esac
 echo '{"settings": {"wallpaper": "'$W'"}}' > "$CONFIG"
 echo "before:"; python3 /tmp/store.py show "$STORE"; cp "$STORE" /tmp/before.plist
 turn on
@@ -146,8 +146,19 @@ swiftc -o /tmp/lock /tmp/lock.swift
 T=$(now); /tmp/lock; sleep 12; M=$(moves 4); shot 3-locked
 locked && echo 'locked: yes'; L="$(saverlog "$T")"; echo "$L" | cut -c1-260
 /usr/bin/log show --start "$T" --style compact --predicate 'process == "Backgrounds" AND eventMessage CONTAINS "Backgrounds:"' 2>/dev/null | tail -4
+/usr/bin/log show --start "$T" --info --debug --style compact --predicate 'process == "loginwindow" OR process == "ScreenSaverEngine"' 2>/dev/null | grep -iE "saver|lock" | cut -c12-260 | grep -v "xpc" | head -90 | sed 's/^/LW /'
 check 'echo "$L" | grep -q loading' 'the app starts it as soon as the Mac is locked'
 check 'above "$M" 1' "the lock screen moves ($M % changed in 4 s)"
+fi
+
+if [ "$PART" = menu ]; then
+echo "== Lock Screen in the app's menu (last: it stays locked)"
+pkill -x Backgrounds; sleep 2; T=$(now); open "$APP" --args --lock; sleep 20; M=$(moves 4); shot 5-menu
+L="$(saverlog "$T")"; echo "$L" | cut -c1-200
+/usr/bin/log show --start "$T" --style compact --predicate 'process == "Backgrounds" AND eventMessage CONTAINS "Backgrounds:"' 2>/dev/null | tail -4
+check 'locked' 'the Mac is locked'
+check 'echo "$L" | grep -q loading' 'the wallpaper plays'
+check 'above "$M" 0.3' "and keeps moving on the lock screen ($M % changed in 4 s)"
 fi
 [ $fail -gt 0 ] && { echo "$fail FAILED"; exit 1; }
 echo "all passed"
