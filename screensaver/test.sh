@@ -76,7 +76,21 @@ everywhere(d)
 os.makedirs(os.path.dirname(p), exist_ok=True)
 plistlib.dump(d, open(p, 'wb'), fmt=plistlib.FMT_BINARY)
 PY
-killall WallpaperAgent 2>/dev/null; sleep 4
+killall -9 WallpaperAgent 2>/dev/null; sleep 5   # -9: a polite stop lets it write its old choice back
+cat > /tmp/store.py <<'PY'
+import plistlib, sys
+def show(n, path=''):
+    if not isinstance(n, dict): return
+    for k, v in n.items():
+        if k in ('Idle', 'Linked'):
+            for c in v.get('Content', {}).get('Choices', []):
+                try: cfg = plistlib.loads(c['Configuration'])
+                except Exception as e: cfg = c.get('Configuration')
+                print('  store', path + '/' + k, c.get('Provider'), str(cfg)[:160], [x for x in v['Content'] if x != 'Choices'])
+        elif k != 'Desktop': show(v, path + '/' + str(k)[:8])
+show(plistlib.load(open(sys.argv[1], 'rb')))
+PY
+echo "store after:"; python3 /tmp/store.py "$STORE"
 open -a /System/Library/CoreServices/ScreenSaverEngine.app
 sleep 14
 ps ax | grep -i "[s]creensaver" | tee smoke/ps-running.txt
@@ -84,6 +98,7 @@ screencapture -x smoke/2-engine.png
 osascript -e 'tell application "System Events" to stop current screen saver' 2>&1 | head -2; sleep 2
 killall ScreenSaverEngine 2>/dev/null; sleep 6
 echo "-- after stopping:"; ps ax | grep -i "[s]creensaver" | tee smoke/ps-stopped.txt
+echo "-- engine decisions:"; /usr/bin/log show --last 1m --info --style compact --predicate '(process CONTAINS[c] "ScreenSaver" OR process CONTAINS "Wallpaper") AND (eventMessage CONTAINS[c] "saver" OR eventMessage CONTAINS[c] "module" OR eventMessage CONTAINS[c] "idle")' 2>/dev/null | grep -viE "xpc connection|TCC|runningboard" | cut -c1-330 | head -45 | sed 's/^/LOG /'
 /usr/bin/log show --last 1m --style compact --predicate 'eventMessage CONTAINS "BackgroundsSaver" OR (process BEGINSWITH "legacyScreenSaver" AND messageType >= error)' > smoke/engine-log.txt 2>/dev/null
 grep -v "host\[" smoke/engine-log.txt | cut -c1-300 | head -60
 check 'grep legacyScreenSaver smoke/engine-log.txt | grep -q "fps"' 'real engine: our saver ran in the macOS host'
