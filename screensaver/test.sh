@@ -26,7 +26,7 @@ def show(n, path=''):
             for c in v.get('Content', {}).get('Choices', []):
                 try: cfg = plistlib.loads(c['Configuration'])
                 except Exception: cfg = c.get('Configuration')
-                print('  store', path + '/' + ('Desktop' if sys.argv[1] == 'desktops' else k), c.get('Provider'), (cfg.get('url') or cfg.get('module') or cfg.get('type')) if isinstance(cfg, dict) else cfg, zlib.crc32(repr(sorted(cfg.items()) if isinstance(cfg, dict) else cfg).encode()))
+                print('  store', path + '/' + ('Desktop' if sys.argv[1] == 'desktops' else k), c.get('Provider'), (cfg.get('url') or cfg.get('module') or cfg.get('type')) if isinstance(cfg, dict) else cfg, c.get('Files'), zlib.crc32(repr(sorted(cfg.items()) if isinstance(cfg, dict) else cfg).encode()))
         else: show(v, path + '/' + str(k)[:8])
 show(plistlib.load(open(sys.argv[2], 'rb')))
 PY

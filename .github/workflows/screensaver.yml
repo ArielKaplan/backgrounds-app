@@ -17,6 +17,7 @@ jobs:
           - { os: macos-15-intel, part: still }
           - { os: macos-15, part: core }
           - { os: macos-15, part: menu }
+          - { os: macos-15, part: still }
           - { os: macos-26, part: core }
           - { os: macos-26, part: wallpapers }
           - { os: macos-26, part: menu }
