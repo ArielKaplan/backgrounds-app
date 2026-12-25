@@ -90,8 +90,15 @@ open -a /System/Library/CoreServices/ScreenSaverEngine.app
 sleep 14
 ps ax | grep -i "[s]creensaver" | tee smoke/ps-running.txt
 screencapture -x smoke/2-engine.png
-osascript -e 'tell application "System Events" to stop current screen saver' 2>&1 | head -2; sleep 2
-killall ScreenSaverEngine 2>/dev/null; sleep 6
+# Dismiss it the way a key press does: ask the login window to stop it.
+cat > /tmp/stop.swift <<'EOF'
+import Foundation
+let h = dlopen("/System/Library/PrivateFrameworks/login.framework/Versions/Current/login", RTLD_NOW)
+guard let s = dlsym(h, "SACScreenSaverStopNow") else { print("no stop function"); exit(1) }
+print("stop returned", unsafeBitCast(s, to: (@convention(c) () -> Int32).self)())
+EOF
+swift /tmp/stop.swift; sleep 7
+screencapture -x smoke/3-stopped.png
 echo "-- after stopping:"; ps ax | grep -i "[s]creensaver" | tee smoke/ps-stopped.txt
 echo "-- engine decisions:"; /usr/bin/log show --last 1m --info --style compact --predicate '(process CONTAINS[c] "ScreenSaver" OR process CONTAINS "Wallpaper") AND (eventMessage CONTAINS[c] "saver" OR eventMessage CONTAINS[c] "module" OR eventMessage CONTAINS[c] "idle")' 2>/dev/null | grep -viE "xpc connection|TCC|runningboard" | cut -c1-330 | head -45 | sed 's/^/LOG /'
 /usr/bin/log show --last 1m --style compact --predicate 'eventMessage CONTAINS "BackgroundsSaver" OR (process BEGINSWITH "legacyScreenSaver" AND messageType >= error)' > smoke/engine-log.txt 2>/dev/null
@@ -99,8 +106,10 @@ grep -v "host\[" smoke/engine-log.txt | cut -c1-300 | head -60
 check 'grep legacyScreenSaver smoke/engine-log.txt | grep -q "fps"' 'real engine: our saver ran in the macOS host'
 check 'grep legacyScreenSaver smoke/engine-log.txt | grep -Eq "Room \| your settings \| [1-9][0-9]* fps"' 'real engine: reads settings and animates'
 # small copies in the log, readable without downloading the artifact
-for f in 1-window 2-engine; do
+for f in 1-window 2-engine 3-stopped; do
   sips -Z 900 -s format jpeg -s formatOptions 55 "smoke/$f.png" --out "/tmp/$f.jpg" >/dev/null && { echo "IMG $f"; base64 -b 4000 -i "/tmp/$f.jpg" | sed 's/^/B64 /'; echo "END $f"; }
 done
+check 'grep -q "BackgroundsSaver: stopAnimation\|BackgroundsSaver: com.apple.screensaver" smoke/engine-log.txt' 'real engine: saver is told to stop'
+check '! grep -q legacyScreenSaver smoke/ps-stopped.txt' 'real engine: nothing left running afterwards'
 [ $fail -gt 0 ] && { echo "$fail FAILED"; exit 1; }
 echo "all passed"

@@ -30,7 +30,7 @@ final class BackgroundsSaverView: ScreenSaverView, WKNavigationDelegate {
         animationTimeInterval = 1            // the page animates itself
         let dnc = DistributedNotificationCenter.default()
         for n in ["com.apple.screensaver.willstop", "com.apple.screensaver.didstop"] {
-            dnc.addObserver(self, selector: #selector(saverStopped), name: Notification.Name(n), object: nil,
+            dnc.addObserver(self, selector: #selector(saverStopped(_:)), name: Notification.Name(n), object: nil,
                             suspensionBehavior: .deliverImmediately)
         }
     }
@@ -58,16 +58,21 @@ final class BackgroundsSaverView: ScreenSaverView, WKNavigationDelegate {
 
     override func stopAnimation() {
         super.stopAnimation()
+        NSLog("BackgroundsSaver: stopAnimation")
         tearDown()
     }
 
     /// Since macOS 14 the host often keeps old savers alive (and drawing) after they are dismissed.
     /// Stop our page at once, and end the host process if nothing new has started a moment later.
-    @objc private func saverStopped() {
+    @objc private func saverStopped(_ note: Notification) {
+        NSLog("BackgroundsSaver: %@", note.name.rawValue)
         guard !small else { return }
         tearDown()
         DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
-            if Self.running == 0, ProcessInfo.processInfo.processName.hasPrefix("legacyScreenSaver") { exit(0) }
+            if Self.running == 0, ProcessInfo.processInfo.processName.hasPrefix("legacyScreenSaver") {
+                NSLog("BackgroundsSaver: ending the host process")
+                exit(0)
+            }
         }
     }
 
