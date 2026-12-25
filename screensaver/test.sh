@@ -17,7 +17,7 @@ python3 -m venv /tmp/venv && /tmp/venv/bin/pip install -q pillow
 
 cat > /tmp/store.py <<'PY'
 # show <file> | desktops <file>: the choices in macOS's wallpaper store
-import plistlib, sys
+import plistlib, sys, zlib
 def show(n, path=''):
     for k, v in sorted(n.items()):
         if not isinstance(v, dict): continue
@@ -26,7 +26,7 @@ def show(n, path=''):
             for c in v.get('Content', {}).get('Choices', []):
                 try: cfg = plistlib.loads(c['Configuration'])
                 except Exception: cfg = c.get('Configuration')
-                print('  store', path + '/' + ('Desktop' if sys.argv[1] == 'desktops' else k), c.get('Provider'), str(cfg)[:150])
+                print('  store', path + '/' + ('Desktop' if sys.argv[1] == 'desktops' else k), c.get('Provider'), (cfg.get('url') or cfg.get('module') or cfg.get('type')) if isinstance(cfg, dict) else cfg, zlib.crc32(repr(sorted(cfg.items()) if isinstance(cfg, dict) else cfg).encode()))
         else: show(v, path + '/' + str(k)[:8])
 show(plistlib.load(open(sys.argv[2], 'rb')))
 PY
@@ -152,6 +152,7 @@ check 'grep -q Backgrounds/Stills /tmp/d1' 'macOS uses the still'
 check 'python3 /tmp/store.py show "$STORE" | grep Idle | grep -q Backgrounds.saver' 'screen saver still selected'
 match off; python3 /tmp/store.py desktops "$STORE" | tee /tmp/d2
 check 'diff /tmp/d0 /tmp/d2' 'turning it off brings back the earlier desktop picture'
+shot 8-back
 match on
 sed 's/SACScreenSaverStopNow/SACLockScreenImmediate/; s/stop returned/lock returned/' /tmp/stop.swift > /tmp/lock.swift
 swiftc -o /tmp/lock /tmp/lock.swift; /tmp/lock; sleep 8; shot 6-still
