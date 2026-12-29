@@ -149,6 +149,57 @@ Check ((Get-Content $cfgPath -Raw) -match 'time=night') 'settings kept after res
 Start-Sleep 3
 Shot 'windows-5-city-night'
 
+# React to the mouse: a test page turns green when the pointer moves over the desktop, blue on a click and red when
+# it leaves. The pointer really moves; the colour is read from the screen.
+Add-Type -TypeDefinition @"
+using System; using System.Runtime.InteropServices;
+public static class M {
+  [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
+  [DllImport("user32.dll")] public static extern void mouse_event(uint f, uint x, uint y, uint d, UIntPtr e);
+}
+"@
+$mt = "$env:USERPROFILE\Pictures\Backgrounds\MouseTest"
+New-Item -ItemType Directory -Force $mt | Out-Null
+@'
+<!DOCTYPE html><html><head><script type="application/json" id="wallpaper-settings">
+{"name": "MouseTest", "mouse": "Changes colour.", "params": []}
+</script></head><body style="background:#000"><script>
+window.wallpaperMouse = (type, x, y) => { document.body.style.background = type === 'down' ? '#00f' : type === 'leave' ? '#f00' : Math.abs(x - 0.6) < 0.02 && Math.abs(y - 0.6) < 0.02 ? '#0f0' : '#ff0'; };
+</script></body></html>
+'@ | Set-Content "$mt\index.html" -Encoding UTF8
+$scr = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+function Move-Mouse($fx, $fy) {
+  for ($i = 5; $i -ge 0; $i--) { [void][M]::SetCursorPos([int]($scr.Width * $fx) - 6 * $i, [int]($scr.Height * $fy)); Start-Sleep -Milliseconds 60 }
+}
+function Page-Colour($name) {
+  Start-Sleep 1; Shot "windows-mouse-$name"
+  $bmp = New-Object System.Drawing.Bitmap "$((Resolve-Path $Shots).Path)\windows-mouse-$name.png"
+  $v = [System.Windows.Forms.SystemInformation]::VirtualScreen
+  $c = $bmp.GetPixel([int]($scr.Width * 0.75) - $v.Left, [int]($scr.Height * 0.75) - $v.Top); $bmp.Dispose()
+  $r = $c.R -gt 150; $g = $c.G -gt 150; $b = $c.B -gt 150
+  if ($r -and $g) { 'yellow' } elseif ($r) { 'red' } elseif ($g) { 'green' } elseif ($b) { 'blue' } else { 'black' }
+}
+foreach ($on in $false, $true) {
+  Stop-Process -Id $proc.Id -Force; Start-Sleep 2
+  $cfg = Get-Content $cfgPath -Raw | ConvertFrom-Json
+  $cfg.settings.wallpaper = 'MouseTest'
+  $cfg.settings | Add-Member -NotePropertyName mouseReactions -NotePropertyValue $on -Force
+  $cfg | ConvertTo-Json -Depth 20 | Set-Content $cfgPath -Encoding UTF8
+  $proc = Start-Process $exe -PassThru
+  Start-Sleep 15
+  (New-Object -ComObject Shell.Application).MinimizeAll()
+  Start-Sleep 2
+  Move-Mouse 0.6 0.6
+  if (-not $on) { $c = Page-Colour 'off'; Check ($c -eq 'black') "mouse reactions off: the page hears nothing ($c)"; continue }
+  $c = Page-Colour 'move'; Check ($c -eq 'green') "mouse reactions on: the page follows the pointer ($c)"
+  [M]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero); [M]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero)
+  $c = Page-Colour 'click'; Check ($c -eq 'blue') "a click on the desktop reaches the page ($c)"
+  Move-Mouse 0.6 0.6
+  [void][M]::SetCursorPos([int]($scr.Width * 0.6), $scr.Height - 10)
+  $c = Page-Colour 'taskbar'; Check ($c -eq 'red') "over the taskbar the pointer has left ($c)"
+}
+Remove-Item $mt -Recurse -Force
+
 Write-Host '--- log.txt'
 Get-Content "$env:LOCALAPPDATA\Backgrounds\log.txt" -ErrorAction SilentlyContinue | Write-Host
 Copy-Item "$env:LOCALAPPDATA\Backgrounds\log.txt" $Shots -ErrorAction SilentlyContinue

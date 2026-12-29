@@ -6,6 +6,7 @@ final class WallpaperManager {
     static let shared = WallpaperManager()
     private var windows: [String: WallpaperWindow] = [:]
     private(set) var onBattery = Power.onBattery()
+    private lazy var mouse: MouseWatcher = MouseWatcher { [weak self] in self.map { Array($0.windows.values) } ?? [] }
     var onChange: (() -> Void)?     // settings window / menu refresh
 
     private init() {
@@ -76,6 +77,7 @@ final class WallpaperManager {
             win.tearDown()
             windows.removeValue(forKey: id)
         }
+        mouse.set(store.mouseReactions && !freeze && windows.values.contains { $0.reactsToMouse })
         DesktopStill.shared.schedule()
     }
 

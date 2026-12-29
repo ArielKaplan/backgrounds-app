@@ -174,6 +174,12 @@ for (const scheme of ['light', 'dark']) {
   await wait(100);
   s = await lastSet();
   ok(s.freezeOnBattery === true && !('pauseOnBattery' in s), 'freeze-on-battery toggle saved, old key dropped');
+  ok(!(await page.isChecked('#g-mouse')), 'mouse reactions are off by default');
+  ok((await page.textContent('#mouse-help')).startsWith('Aquarium, Code Rain and Zen Garden react'), 'says which wallpapers react');
+  await page.check('#g-mouse', { force: true });
+  await wait(100);
+  s = await lastSet();
+  ok(s.mouseReactions === true, 'mouse reactions saved');
   await page.click('#pause');
   await wait(100);
   s = await lastSet();

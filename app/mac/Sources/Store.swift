@@ -16,6 +16,13 @@ struct Wallpaper {
         return String(html[open.upperBound..<close.lowerBound])
     }
 
+    /// Does the page say (a "mouse" entry in its settings block) that it reacts to the mouse?
+    var reactsToMouse: Bool {
+        guard let html = try? String(contentsOf: file, encoding: .utf8), let text = manifestText(html), let data = text.data(using: .utf8),
+              let m = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return false }
+        return m["mouse"] is String
+    }
+
     func stateJSON() -> [String: Any] {
         let html = (try? String(contentsOf: file, encoding: .utf8)) ?? ""
         var d: [String: Any] = ["id": id, "name": name, "header": String(html.prefix(16384))]
@@ -233,6 +240,8 @@ final class Store {
     var pauseWhenCovered: Bool { settings["pauseWhenCovered"] as? Bool ?? true }
     /// Off unless the user turns it on (1.0's "pauseOnBattery" defaulted to on and is ignored).
     var freezeOnBattery: Bool { settings["freezeOnBattery"] as? Bool ?? false }
+    /// Off unless the user turns it on.
+    var mouseReactions: Bool { settings["mouseReactions"] as? Bool ?? false }
     var autoUpdateCheck: Bool { settings["autoUpdateCheck"] as? Bool ?? true }
 
     func hash(for wallpaper: String) -> String {

@@ -8,6 +8,7 @@
  "about": "Settings panel for the Backgrounds app. Each param is one #key=value option of this page.",
  "name": "Code Rain",
  "description": "Falling code with a mind of its own: messages, ASCII pictures, games, and sometimes it falls up.",
+ "mouse": "The rain parts around the pointer, which leaves a glowing trail. Click for a shockwave.",
  "params": [
   {"key": "color", "label": "Color", "type": "select", "default": "green", "options": [["green", "Phosphor green"], ["amber", "Amber terminal"], ["ice", "Ice blue"], ["red", "Red alert"], ["violet", "Violet"], ["mono", "White"], ["rainbow", "Rainbow"], ["cycle", "Changes slowly"]]},
   {"key": "glyphs", "label": "Characters", "type": "select", "default": "kata", "options": [["kata", "Mirrored katakana"], ["binary", "Binary"], ["hex", "Hexadecimal"], ["ascii", "Letters and symbols"]]},
@@ -48,6 +49,7 @@
      #event=message     test mode: repeat one event (or "all" to cycle through every event)
      #speed=3           run time faster (for testing)
      #debug             show the current event name
+     #mouse             follow the pointer in a browser (in the app: Settings, General, "React to the mouse")
    Events: message bigword falling bubbles ascii picture rise rewind freeze shape rabbit umbrella clock snake
            blocks invaders flood fireworks | rare: dejavu terminal tunnel whale spectrum eyes
    How it works: the simulation is a grid of cells (glyph + colour) on the CPU, uploaded as one tiny texture per
@@ -266,15 +268,24 @@ function compose(rain, dt) {
   const { cols, rows, L, T, G, out } = rain, isFar = rain.far, wide = COLOR === 'rainbow' || COLOR === 'cycle';
   const gain = world.rainGain * world.hushNow, cyc = world.t / 240, fn = world.tintFn, rip = world.ripples, ease = 1 - Math.exp(-dt * 5);
   if (!isFar) for (let i = 0; i < D.length; i++) D[i] += (DT[i] - D[i]) * ease;
+  const RR = 8 * R / 50;
   for (let r = 0, o = 0; r < rows; r++) {
     const s = isFar ? 0 : shift[r];
+    // near the pointer each row is pushed aside: `half` = how wide, `gap` = the opening (in rows)
+    const u = isFar || part < 0.02 ? 1 : Math.abs(r + 0.5 - mouse.y) / RR, half = u < 1 ? RR * Math.sqrt(1 - u * u) : 0, gap = half * 0.42 * part;
     for (let c = 0; c < cols; c++, o += 4) {
       let cc = c - s; if (cc < 0) cc += cols; else if (cc >= cols) cc -= cols;
       const i = r * cols + cc;
       let l = L[i] * gain, t = T[i], g = G[i];
+      if (half) {
+        const dx = (cc + 0.5 - mouse.x) * ASPECT, a = Math.abs(dx);
+        if (a < gap) l = 0;
+        else if (a < half) { const j = r * cols + clamp(Math.floor(mouse.x + Math.sign(dx) * (a - gap) / (1 - gap / half) / ASPECT), 0, cols - 1); l = L[j] * gain * (1 + 0.5 * part * (1 - a / half)); t = T[j]; g = G[j]; }
+      }
       if (isFar) { const k = Math.min(R - 1, Math.floor(r / rows * R)) * C + Math.min(C - 1, Math.floor(c / cols * C)); l = Math.min(0.9, l) * 0.5 * (1 - D[k]); }
       else {
         l *= 1 - D[i];
+        if (heat[i] > 0.02) l = Math.max(l, heat[i] * 1.25);
         for (const p of rip) { const dx = (cc - p.x) * ASPECT, dy = r - p.y, q = Math.sqrt(dx * dx + dy * dy) - p.r; if (q > -p.w && q < 1) l += p.a * (1 + q / p.w) * (0.35 + l); }
         if (OL[i] > 0 && OL[i] >= l * 0.8) { l = OL[i]; t = OT[i]; g = OG[i]; }
       }
@@ -854,6 +865,46 @@ function* eyes() {                 // it looks back
   }
 }
 
+// ---------------------------------------------------------------- mouse
+// The Backgrounds app calls wallpaperMouse('move' | 'down' | 'leave', x, y), x and y from 0 to 1, while its
+// "React to the mouse" switch is on. In a browser, #mouse follows the real pointer instead.
+const mouse = { on: false, x: 0, y: 0, speed: 0, still: 0, moved: 0 };
+window.wallpaperMouse = (type, fx, fy) => {
+  if (type === 'leave') { mouse.on = false; return; }
+  const [x, y] = mouseAt(fx, fy), fresh = !mouse.on;
+  if (fresh) Object.assign(mouse, { on: true, x, y, speed: 0, moved: 0 }); else mouse.moved += Math.hypot(x - mouse.x, y - mouse.y);
+  if (type === 'move') mouse.still = 0;
+  mouse.x = x; mouse.y = y;
+  if (type === 'down') mouseDown(x, y);
+};
+if (params.has('mouse')) {
+  for (const t of ['pointermove', 'pointerdown']) addEventListener(t, e => wallpaperMouse(t === 'pointerdown' ? 'down' : 'move', e.clientX / innerWidth, e.clientY / innerHeight));
+  document.addEventListener('pointerleave', () => wallpaperMouse('leave', 0, 0));
+}
+const mouseAt = (fx, fy) => [fx * C, fy * R];             // in cells
+let heat, part = 0, px0 = 0, py0 = 0;                     // heat: the glowing trail, part: how far the rain makes way (0..1)
+function mouseDown(x, y) {
+  bang(x, y, 1, 30, 6); setTimeout(() => bang(x, y, 0.6, 24, 4), 160);
+  for (let i = 0; i < 46; i++) { const a = rand(0, 6.283), v = rand(5, 20) * R / 50; bit(x, y, Math.cos(a) * v / ASPECT, Math.sin(a) * v, rand(0.5, 1.1), rg(), rand(0.9, 1.4), 0, 14, true); }
+}
+function mouseTick(dt) {
+  mouse.still += dt;
+  part += ((mouse.on && mouse.still < 4 ? 1 : 0) - part) * (1 - Math.exp(-dt * (mouse.on ? 7 : 3)));
+  const cool = Math.exp(-dt * 1.9); for (let i = 0; i < heat.length; i++) heat[i] *= cool;
+  if (mouse.on && mouse.moved > 0) {
+    const steps = Math.min(60, Math.ceil(mouse.moved)), warm = Math.min(1, 0.35 + mouse.moved * 0.25), rr = 2.2 * R / 50 + 0.6;
+    for (let s = 1; s <= steps; s++) {
+      const x = px0 + (mouse.x - px0) * s / steps, y = py0 + (mouse.y - py0) * s / steps, w = Math.ceil(rr / ASPECT);
+      for (let j = Math.floor(y - rr); j <= y + rr; j++) for (let i = Math.floor(x - w); i <= x + w; i++) {
+        if (i < 0 || j < 0 || i >= C || j >= R) continue;
+        const q = Math.hypot((i + 0.5 - x) * ASPECT, j + 0.5 - y) / rr; if (q >= 1) continue;
+        const k = j * C + i, h = warm * (1 - q * q) * (0.55 + 0.45 * hash(k)); if (h > heat[k]) { heat[k] = h; if (chance(0.3)) near.G[k] = rg(); }
+      }
+    }
+  }
+  px0 = mouse.x; py0 = mouse.y; mouse.moved = 0;
+}
+
 // ---------------------------------------------------------------- director
 const COMMON = { message: 10, bigword: 5, falling: 9, bubbles: 6, ascii: 6, picture: 9, rise: 5, rewind: 4, freeze: 4, shape: 6, rabbit: 4, umbrella: 5, clock: 4, snake: 4, blocks: 3, invaders: 3, flood: 4, fireworks: 4 };
 const RARE = { dejavu: 3, terminal: 3, tunnel: 3, whale: 2, spectrum: 2, eyes: 2 };
@@ -889,7 +940,7 @@ function resize() {
   GR = Math.floor(h / cellH) - 1 - Math.round(R * 0.09);        // the ground: above the Dock / taskbar
   const fh = Math.max(5, Math.round(cellH * 0.62)), fw = Math.max(3, Math.round(cellW * 0.62));
   near = new Rain(C, R, false); far = new Rain(Math.ceil(w / fw) + 2, Math.ceil(h / fh), true);
-  const n = C * R; OL = new Float32Array(n); OG = new Uint8Array(n); OT = new Uint8Array(n); D = new Float32Array(n); DT = new Float32Array(n); shift = new Int16Array(R);
+  const n = C * R; heat = new Float32Array(n); part = 0; OL = new Float32Array(n); OG = new Uint8Array(n); OT = new Uint8Array(n); D = new Float32Array(n); DT = new Float32Array(n); shift = new Int16Array(R);
   bloom = new Uint8Array(n * 4); blur = new Float32Array(n * 3);
   director.cur = null; director.name = ''; bits = []; world.ripples = []; calmDown();
   buildAtlas(cellW, cellH);
@@ -899,7 +950,7 @@ function resize() {
 function update(dt) {
   world.t += dt;
   OL.fill(0); DT.fill(0); shift.fill(0);
-  direct(dt); stepBits(dt);
+  direct(dt); mouseTick(dt); stepBits(dt);
   for (const p of world.ripples) { p.r += p.v * dt; p.a *= Math.exp(-dt * 0.9); }
   world.ripples = world.ripples.filter(p => p.a > 0.04 && p.r < C + R);
   world.hushNow += (world.hush - world.hushNow) * (1 - Math.exp(-dt * 1.5));

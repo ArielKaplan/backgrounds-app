@@ -22,6 +22,7 @@ namespace Backgrounds
         public readonly string ScreenId;
         public Rectangle Bounds { get; private set; }
         public Wallpaper Wallpaper { get; private set; }
+        public bool ReactsToMouse { get; private set; }     // the page has a "mouse" entry in its settings block
         string hash = "", folder;
         CoreWebView2Controller controller;
         bool creating, disposed, frozen, covered;
@@ -83,6 +84,7 @@ namespace Backgrounds
         {
             bool same = Wallpaper != null && wp.Id == Wallpaper.Id && wp.File == Wallpaper.File && newHash == hash && folderPath == folder;
             if (same && !force && extra == null && (controller != null || creating)) return;
+            ReactsToMouse = wp.ReactsToMouse();
             Wallpaper = wp; hash = newHash ?? ""; folder = folderPath;
             string fullHash = extra == null ? hash : (hash.Length == 0 ? extra : hash + "&" + extra);
             _ = Navigate(fullHash);
@@ -181,6 +183,18 @@ namespace Backgrounds
                 _ = Navigate(hash);
             };
             t.Start();
+        }
+
+        /// Tells the page about the pointer (see MouseWatcher); x and y go from 0 to 1, from the top left.
+        public void Mouse(string type, double x, double y)
+        {
+            if (!ReactsToMouse || disposed || frozen || covered || controller == null) return;
+            try
+            {
+                _ = controller.CoreWebView2.ExecuteScriptAsync(string.Format(System.Globalization.CultureInfo.InvariantCulture,
+                    "window.wallpaperMouse&&wallpaperMouse('{0}',{1:0.0000},{2:0.0000});0", type, x, y));
+            }
+            catch (Exception e) { Log.Write("mouse: " + e.Message); }     // e.g. the browser process just ended
         }
 
         // ---- pausing

@@ -7,6 +7,7 @@ final class WallpaperWindow: NSWindow, WKNavigationDelegate {
     let screenID: String
     private(set) var wallpaper: Wallpaper?
     private(set) var currentURL: URL?        // what should be showing (without one-off extras)
+    private(set) var reactsToMouse = false   // the page has a "mouse" entry in its settings block
     private var currentHash = ""
     private var loadedHash = ""              // hash of the last load (may include one-off extras)
     private var webView: WKWebView?
@@ -73,6 +74,7 @@ final class WallpaperWindow: NSWindow, WKNavigationDelegate {
         let loadURL = Self.url(for: wallpaper.file, hash: fullHash)
         if !force && extra == nil && url == currentURL && (webView != nil || incoming != nil) { return }
         self.wallpaper = wallpaper
+        reactsToMouse = wallpaper.reactsToMouse
         currentURL = url
         currentHash = hash
         loadedHash = fullHash
@@ -169,6 +171,12 @@ final class WallpaperWindow: NSWindow, WKNavigationDelegate {
         let data = try? JSONSerialization.data(withJSONObject: [s])
         let arr = data.flatMap { String(data: $0, encoding: .utf8) } ?? "[\"\"]"
         return String(arr.dropFirst().dropLast())
+    }
+
+    /// Tells the page about the pointer (see MouseWatcher); x and y go from 0 to 1, from the top left.
+    func mouse(_ type: String, _ x: Double, _ y: Double) {
+        guard reactsToMouse, !frozen, !isPausedNow, let wv = webView else { return }
+        wv.evaluateJavaScript(String(format: "window.wallpaperMouse&&wallpaperMouse('%@',%.4f,%.4f);0", type, x, y), completionHandler: nil)
     }
 
     // MARK: pausing

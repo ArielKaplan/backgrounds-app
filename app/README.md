@@ -45,7 +45,7 @@ It needs the Microsoft Edge WebView2 Runtime, which Windows 11 and up-to-date Wi
   (repeat an event, time speed, debug) are under *Testing options*.
 - **Settings → General:**
   - *Show wallpapers on:* all screens (same wallpaper), each screen separately, or the main screen only.
-  - *Start at login*, *Pause when covered* (stops animating while a maximized/full-screen window hides it),
+  - *Start at login*, *React to the mouse* (off by default; see below), *Pause when covered* (stops animating while a maximized/full-screen window hides it),
     *Freeze on battery* (off by default; freezes on the last frame while unplugged). Pause also happens while the screen is
     locked. macOS additionally throttles any wallpaper it knows is hidden.
   - *Wallpapers folder* (default **Pictures/Backgrounds**): open it, change it, restore the built-in
@@ -125,6 +125,18 @@ like this to its `<head>`:
 </script>
 ```
 
+**Reacting to the mouse.** A page can react to the pointer while *React to the mouse* (Settings, General; off by
+default) is on. Add `"mouse": "What it does, in a sentence."` to the settings block (shown next to the switch) and
+define:
+
+```js
+window.wallpaperMouse = (type, x, y) => { /* type: 'move', 'down' or 'leave'; x, y: 0..1 from the top left */ };
+```
+
+It is called at most about 30 times a second, only while the pointer is over the desktop (or its icons), and gets
+`'leave'` when the pointer goes to a window, the Dock or taskbar, or another screen. The page never takes the click
+away from the desktop. The three built-in ones also follow the pointer in a browser with `#mouse`.
+
 Types: `range` (slider), `number`, `select`, `toggle` (adds a bare `#key`), `text`, `time` (`HH:MM`), and
 `action` (a button that reloads the page once with `#key`, e.g. the Ant Farm's "Start a new colony").
 `"group": "testing"` puts an option under *Testing options*. Only values that differ from `default` are
@@ -144,6 +156,9 @@ back to the `#key=value   description` lines of the page's header comment.
 
 ## How it works
 
+- **Mouse reactions:** `MouseWatcher` on both platforms only observes: a global `NSEvent` monitor on macOS (mouse
+  events need no permission), a look at the cursor position 30 times a second on Windows (8 while it rests). It runs
+  only while the switch is on and a wallpaper that reacts is showing.
 - **macOS:** one borderless, click-through window per screen at the desktop window level (below the Finder's
   icons), on all Spaces, with a `WKWebView` loading `file:///…/index.html#options`. Settings are in
   `~/Library/Application Support/Backgrounds/config.json`.

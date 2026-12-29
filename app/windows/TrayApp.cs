@@ -15,6 +15,7 @@ namespace Backgrounds
         public static TrayApp Current;
         readonly NotifyIcon tray;
         readonly Dictionary<string, WallpaperHost> hosts = new Dictionary<string, WallpaperHost>();
+        readonly MouseWatcher mouse;
         readonly Timer tick = new Timer { Interval = 1000 };
         readonly Timer updateTimer = new Timer { Interval = 3600 * 1000 };
         bool locked, desktopReady;
@@ -23,6 +24,7 @@ namespace Backgrounds
         public TrayApp()
         {
             Current = this;
+            mouse = new MouseWatcher(() => hosts.Values);
             tray = new NotifyIcon { Icon = AppIcon(SystemInformation.SmallIconSize), Text = "Backgrounds", Visible = true };
             tray.MouseClick += (s, e) => { if (e.Button == MouseButtons.Left) SettingsForm.ShowSingle(); };
             tray.ContextMenuStrip = new ContextMenuStrip();
@@ -138,6 +140,7 @@ namespace Backgrounds
             }
             foreach (var key in hosts.Keys.Where(k => !seen.Contains(k)).ToList()) { hosts[key].Dispose(); hosts.Remove(key); }
             UpdatePause();
+            mouse.Set(store.MouseReactions && hosts.Values.Any(h => h.ReactsToMouse));
         }
 
         public int ReloadOnce(string wallpaperId, string extra)
@@ -317,6 +320,7 @@ namespace Backgrounds
         public void Quit()
         {
             tick.Stop();
+            mouse.Set(false);
             updateTimer.Stop();
             foreach (var h in hosts.Values) h.Dispose();
             hosts.Clear();

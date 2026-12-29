@@ -8,6 +8,7 @@
  "about": "Settings panel for the Backgrounds app. Each param is one #key=value option of this page.",
  "name": "Aquarium",
  "description": "A cozy retro fish tank, or one of five wild seas.",
+ "mouse": "Curious fish come to look at a resting pointer and dart away from a quick one. Click to drop some food.",
  "params": [
   {"key": "ecosystem", "label": "Ecosystem", "type": "select", "default": "tank", "options": [["tank", "Cozy fish tank"], ["reef", "Coral reef"], ["kelp", "Kelp forest"], ["deep", "Deep sea vents"], ["polar", "Antarctic ice"], ["mangrove", "Mangrove lagoon"], ["random", "Surprise me (changes each start)"]], "help": "Each place has its own scenery, animals and events."},
   {"key": "pixels", "label": "Pixel size", "type": "range", "min": 100, "max": 400, "step": 10, "default": 240, "help": "Rows of big pixels on screen. Smaller = chunkier, bigger characters."},
@@ -33,6 +34,7 @@
      #event=feeding     test mode: repeat one event (or "all" to cycle through every event)
      #speed=3           run time faster (for testing)
      #debug             show the current event name
+     #mouse             follow the pointer in a browser (in the app: Settings, General, "React to the mouse")
    Tank events: feeding eel puffer octopus jellies cleaning seahorses crab chest
    Rare:   shark night turtle submarine whale
    Reef: parrotfish manta twilight (+ tank ones)   Kelp: otter sealion baitball batray leopard
@@ -547,7 +549,7 @@ class Swimmer {
     this.age += dt;
     for (const e of this.emotes) e.t += dt;
     this.emotes = this.emotes.filter(e => e.t < e.dur);
-    this.scared = Math.max(0, this.scared - dt);
+    this.scared = Math.max(0, this.scared - dt); if (this.dash > 0) this.dash -= dt;
     let handled = false;
     if (this.brain) {
       let r;
@@ -571,7 +573,7 @@ class Swimmer {
         this.target = { x: this.hideAt.x + Math.sin(this.age * 2) * 3, y: this.hideAt.y + Math.cos(this.age * 1.7) * 2 };
       } else this.hideAt = null;
       if (!this.target || (this.wanderT -= dt) <= 0) this.pickWander();
-      const d = this.steer(this.target.x, this.target.y, this.speed * (this.scared > 0 ? 3 : 1), dt);
+      const d = this.steer(this.target.x, this.target.y, this.speed * (this.scared > 0 ? 3 : this.dash > 0 ? 1.9 : 1), dt);
       if (d < 3 && !this.hideAt) this.wanderT = Math.min(this.wanderT, rand(0.5, 2));
     }
     this.x += (this.vx + world.current * 8) * dt; this.y += this.vy * dt;
@@ -1776,6 +1778,68 @@ function runDirector(dt) {
   }
 }
 
+// ---------------------------------------------------------------- mouse
+// The Backgrounds app calls wallpaperMouse('move' | 'down' | 'leave', x, y), x and y from 0 to 1, while its
+// "React to the mouse" switch is on. In a browser, #mouse follows the real pointer instead.
+const mouse = { on: false, x: 0, y: 0, speed: 0, still: 0, moved: 0 };
+window.wallpaperMouse = (type, fx, fy) => {
+  if (type === 'leave') { mouse.on = false; return; }
+  const [x, y] = mouseAt(fx, fy), fresh = !mouse.on;
+  if (fresh) Object.assign(mouse, { on: true, x, y, speed: 0, moved: 0 }); else mouse.moved += Math.hypot(x - mouse.x, y - mouse.y);
+  if (type === 'move') mouse.still = 0;
+  mouse.x = x; mouse.y = y;
+  if (type === 'down') mouseDown(x, y);
+};
+if (params.has('mouse')) {
+  for (const t of ['pointermove', 'pointerdown']) addEventListener(t, e => wallpaperMouse(t === 'pointerdown' ? 'down' : 'move', e.clientX / innerWidth, e.clientY / innerHeight));
+  document.addEventListener('pointerleave', () => wallpaperMouse('leave', 0, 0));
+}
+const mouseAt = (fx, fy) => [fx * innerWidth * W / parseFloat(canvas.style.width), fy * innerHeight * H / parseFloat(canvas.style.height)];
+const freeFish = () => world.ents.filter(e => e instanceof Swimmer && !(e instanceof Crab) && e.layer === 'mid' && !e.brain && !e.dead && !e.threat && !e.brave);
+let snack = null, visitors = [];                          // snack: food from a click, until it is gone
+function mouseDown(x, y) {
+  if (world.food.length > 60) return;
+  const y0 = clamp(y, SURF + 3, SAND - 4);
+  for (let i = 0; i < 9; i++) world.food.push({ x: clamp(x + rand(-7, 7), 3, W - 3), y: y0 + rand(-2, 2), vy: rand(-6, 6), floor: SAND + rand(2, 10), ph: rand(0, 6.28), col: pick(['#ff9a4a', '#ffd040', '#e85a3a', '#8ae05a']), big: chance(0.35) });
+  for (let i = 0; i < 4; i++) bubble(x + rand(-4, 4), y0 + rand(-3, 3), chance(0.4));
+  if (director.name !== 'feeding') { if (!snack) snack = amb.schools.filter(s => !s.hungry); snack.forEach(s => (s.hungry = true)); }
+}
+function mouseTick(dt) {
+  mouse.still += dt;
+  mouse.speed = lerp(mouse.speed, dt > 0 ? mouse.moved / dt : 0, Math.min(1, dt * 12)); mouse.moved = 0;
+  if (snack) {
+    const food = world.food.filter(f => !f.eaten && f.y < f.floor - 3);
+    if (!food.length || director.name === 'feeding') { if (director.name !== 'feeding') snack.forEach(s => (s.hungry = false)); snack = null; }
+    else for (const e of freeFish()) {
+      if (e.scared > 0) continue;
+      const f = food.reduce((b, p) => (dist(p, e) < dist(b, e) ? p : b)); if (dist(f, e) > W * 0.45) continue;
+      e.target = { x: f.x, y: f.y }; e.wanderT = 0.6; e.dash = 0.3;
+      if (dist(e, f) < 5) { f.eaten = true; if (chance(0.3)) e.emote('heart', 1.2); bubble(e.x + e.facing * 4, e.y); }
+    }
+  }
+  if (!mouse.on || world.alarm > 0) { visitors = []; return; }
+  if (mouse.speed > 110) {                                // a quick pointer: everyone out of the way
+    visitors = [];
+    for (const e of freeFish()) {
+      const d = dist(e, mouse); if (d > 30 || e.scared > 0) continue;
+      const a = Math.atan2(e.y - mouse.y, e.x - mouse.x);
+      e.scared = 0.8; e.wanderT = 1; e.target = { x: clamp(e.x + Math.cos(a) * 45, 8, W - 8), y: clamp(e.y + Math.sin(a) * 30, TOP(), BOT()) };
+      if (chance(0.2)) e.emote('bang', 0.8);
+    }
+    for (const s of amb.schools) if (s.layer === 'mid') for (const f of s.fish) { const dx = f.x - mouse.x, dy = f.y - mouse.y, d = Math.hypot(dx, dy) || 1; if (d < 30) { f.vx += dx / d * 800 * dt; f.vy += dy / d * 800 * dt; } }
+  } else if (mouse.still > 0.6 && mouse.still < 14 && !snack) {      // a resting one: what is that? (until they get bored)
+    const y = clamp(mouse.y, TOP() + 4, BOT() - 6);
+    if (!visitors.length) visitors = freeFish().filter(e => dist(e, mouse) < W * 0.4).sort((a, b) => dist(a, mouse) - dist(b, mouse)).slice(0, 4);
+    visitors.forEach((e, i) => {
+      if (e.dead || e.brain || e.scared > 0) return;
+      const side = i % 2 ? 1 : -1, r = 13 + (i >> 1) * 11;
+      e.target = { x: clamp(mouse.x + side * r + Math.sin(world.t * 0.9 + i * 2) * 3, 8, W - 8), y: clamp(y + (i - 1.5) * 5 + Math.sin(world.t * 1.3 + i) * 2, TOP(), BOT()) }; e.wanderT = 0.6; e.dash = 0.3;
+      if (dist(e, e.target) < 7) { e.facing = mouse.x > e.x ? 1 : -1; e.vx *= 0.9; if (chance(dt * 0.12)) e.emote(pick(['heart', 'q', 'note']), 1.4); }
+    });
+    for (const s of amb.schools) if (s.layer === 'mid' && !s.override && dist(s.lead, mouse) < W * 0.4) { s.goal = { x: clamp(mouse.x + Math.sin(world.t * 0.7) * 24, 20, W - 20), y: clamp(y + Math.cos(world.t * 0.9) * 12, TOP(), BOT()) }; s.goalT = 1; }
+  } else if (mouse.still <= 0.6) visitors = [];
+}
+
 // ---------------------------------------------------------------- main loop
 function update(dt) {
   world.t += dt;
@@ -1783,6 +1847,7 @@ function update(dt) {
   world.flash = Math.max(0, world.flash - dt * 1.5);
   world.current = lerp(world.current, 0, dt * 0.3);
   runDirector(dt);
+  mouseTick(dt);
   ambientTick(dt);
   for (const e of [...world.ents]) if (!e.dead) e.update(dt);
   for (const p of world.parts) {
@@ -1914,7 +1979,7 @@ function resize() {
   SAND = Math.round(H * (ECOS[ECO]?.sand || 0.82));
   canvas.width = W; canvas.height = H;
   ctx.imageSmoothingEnabled = false;
-  world.ents = []; world.parts = []; world.fx = []; world.food = [];
+  world.ents = []; world.parts = []; world.fx = []; world.food = []; snack = null; visitors = []; mouse.on = false;
   director.cur = null; director.name = ''; world.dark = world.alarm = world.current = world.vent = 0; scene.over = null;   // a resize starts the scene afresh
   if (ECOS[ECO]?.layout) ECOS[ECO].layout();
   buildBackground(); buildSand(); buildPlants(); buildDecor();

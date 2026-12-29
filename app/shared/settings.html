@@ -150,6 +150,8 @@
     <div class="card">
       <h3>Behaviour</h3>
       <div class="row"><label class="l" for="g-login">Start at login</label><div class="ctl"><label class="switch"><input type="checkbox" id="g-login"><span></span></label></div></div>
+      <div class="row"><label class="l" for="g-mouse">React to the mouse</label><div class="ctl"><label class="switch"><input type="checkbox" id="g-mouse"><span></span></label></div>
+        <div class="help" id="mouse-help"></div></div>
       <div class="row"><label class="l" for="g-covered">Pause when covered</label><div class="ctl"><label class="switch"><input type="checkbox" id="g-covered"><span></span></label></div>
         <div class="help">Stops animating while a maximized or full-screen window hides the wallpaper.</div></div>
       <div class="row"><label class="l" for="g-battery">Freeze on battery</label><div class="ctl"><label class="switch"><input type="checkbox" id="g-battery"><span></span></label></div>
@@ -313,6 +315,7 @@ function normalizeSettings(s) {
   // Off unless turned on. (Replaces 1.0's "pauseOnBattery", which was on by default and is ignored.)
   s.freezeOnBattery = typeof s.freezeOnBattery === 'number' ? !!s.freezeOnBattery : s.freezeOnBattery === true;
   delete s.pauseOnBattery;
+  s.mouseReactions = typeof s.mouseReactions === 'number' ? !!s.mouseReactions : s.mouseReactions === true;
   s.paused = !!s.paused;
   if (s.wallpaper === undefined) s.wallpaper = null;
   return s;
@@ -433,6 +436,13 @@ function renderDetail() {
     if (p.group === 'testing') { test.append(row); nTest++; } else main.append(row);
   }
   if (main.childNodes.length) d.append(main);
+  if (m.mouse) {
+    const sw = h('input', { type: 'checkbox', id: 'd-mouse', onchange: e => { s.mouseReactions = e.target.checked; save(); renderGeneral(); } });
+    sw.checked = s.mouseReactions;
+    d.append(h('div', { class: 'card' }, h('div', { class: 'row' }, h('label', { class: 'l', for: 'd-mouse' }, 'React to the mouse'),
+      h('div', { class: 'ctl' }, h('label', { class: 'switch' }, sw, h('span'))),
+      h('div', { class: 'help' }, String(m.mouse) + ' (One switch for every wallpaper that can do this.)'))));
+  }
   if (nTest) d.append(h('details', { class: 'testing' }, h('summary', {}, 'Testing options'), test));
   d.append(h('div', { class: 'actions' }, resetBtn, h('div', { class: 'grow' })));
   d.append(h('div', { class: 'note' }, showing.length ? 'Changes apply to the desktop as you make them.' : 'This wallpaper isn’t showing right now. Your changes are saved for when you use it.'));
@@ -535,6 +545,10 @@ function renderGeneral() {
   $('#g-login').checked = !!S.launchAtLogin;
   $('#g-covered').checked = s.pauseWhenCovered;
   $('#g-battery').checked = s.freezeOnBattery;
+  $('#g-mouse').checked = s.mouseReactions;
+  const react = S.wallpapers.filter(w => manifestFor(w).mouse).map(displayName);
+  $('#mouse-help').textContent = (react.length ? react.join(', ').replace(/, ([^,]*)$/, ' and $1') + (react.length > 1 ? ' react' : ' reacts') : 'Wallpapers that can will react') +
+    ' when you move or click on the empty desktop. Your icons and windows work as usual.';
   renderSaver();
   $('#folder').textContent = S.folder || '';
   $('#folder').title = S.folder || '';
@@ -630,6 +644,7 @@ for (const b of $('#arrangement').children) b.addEventListener('click', () => {
 });
 $('#pause').onclick = () => { settings().paused = !settings().paused; save(); renderHeader(); };
 $('#g-covered').onchange = e => { settings().pauseWhenCovered = e.target.checked; save(); };
+$('#g-mouse').onchange = e => { settings().mouseReactions = e.target.checked; save(); renderDetail(); };
 $('#g-battery').onchange = e => { settings().freezeOnBattery = e.target.checked; save(); renderHeader(); };
 $('#g-saver').onchange = e => { const enabled = e.target.checked; saverBusy = true; renderSaver(); Bridge.call('setScreenSaver', { enabled }).then(setSaver, err => { setSaver(); fail(err); }); };
 $('#g-match').onchange = e => { const enabled = e.target.checked; matchBusy = true; renderSaver(); Bridge.call('setMatchDesktop', { enabled }).then(m => { matchBusy = false; if (m) S.matchDesktop = m; renderSaver(); }, err => { matchBusy = false; renderSaver(); fail(err); }); };

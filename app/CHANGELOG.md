@@ -3,6 +3,13 @@
 Release notes for Backgrounds. The section for a version is shown in the app when that update is offered,
 so write it for users. Add a new section at the top before tagging a release.
 
+## 1.7.0
+- Wallpapers can react to your mouse. It is off until you turn on "React to the mouse" in Settings, General.
+  - Code Rain: the rain parts around the pointer, which leaves a glowing trail. A click sends out a shockwave.
+  - Aquarium: curious fish come to look when the pointer rests and dart away when it is quick. A click drops some food. This works in all six seas.
+  - Zen Garden: the koi drift over to the pointer, which leaves ripples on the pond. Click the pond to feed them, or try the tree, the cat and the monk.
+- Your icons and windows work as before: wallpapers only notice the mouse while it is over the desktop, and nowhere else.
+
 ## 1.6.0
 - New wallpaper, Code Rain: glowing code falling down your screen, with 24 events that come and go.
   - Messages form out of the rain, fall with it, float up in bubbles, or fill the screen in huge letters. Add your own in its settings.

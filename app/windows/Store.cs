@@ -26,6 +26,17 @@ namespace Backgrounds
             };
         }
 
+        /// Does the page say (a "mouse" entry in its settings block) that it reacts to the mouse?
+        public bool ReactsToMouse()
+        {
+            try
+            {
+                string text = ManifestText(System.IO.File.ReadAllText(File, Encoding.UTF8));
+                return text != null && Store.Json.DeserializeObject(text) is Dictionary<string, object> m && m.TryGetValue("mouse", out var v) && v is string;
+            }
+            catch { return false; }
+        }
+
         /// Raw text of the page's <script type="application/json" id="wallpaper-settings"> block, if any.
         public static string ManifestText(string html)
         {
@@ -278,6 +289,8 @@ namespace Backgrounds
         public bool PauseWhenCovered => Bool("pauseWhenCovered", true);
         /// Off unless the user turns it on (1.0's "pauseOnBattery" defaulted to on and is ignored).
         public bool FreezeOnBattery => Bool("freezeOnBattery", false);
+        /// Off unless the user turns it on.
+        public bool MouseReactions => Bool("mouseReactions", false);
         public bool AutoUpdateCheck => Bool("autoUpdateCheck", true);
 
         bool Bool(string key, bool dflt)

@@ -129,6 +129,8 @@ These three fetch real data when online and must degrade gracefully (Plash may l
   Sprite builders are suffixed `...Spr`.
 - `yield* x = null` style typos throw inside generators; the director catches errors and silently ends the event,
   so always check console/instrumented errors.
+- Mouse reactions (Code Rain, Aquarium, Zen Garden): `wallpaperMouse` + `mouseDown`/`mouseTick` in each page, test in a
+  browser with `#mouse`. They only nudge idle animals (no brain, not scared) and must never hold up an event.
 - In the Aquarium, a Swimmer brain yielding `'hold'` suppresses default steering; `'move'` keeps it.
 
 ## The City wallpaper in detail (most likely to get more work)
