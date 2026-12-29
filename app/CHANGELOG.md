@@ -3,6 +3,14 @@
 Release notes for Backgrounds. The section for a version is shown in the app when that update is offered,
 so write it for users. Add a new section at the top before tagging a release.
 
+## 1.6.0
+- New wallpaper, Code Rain: glowing code falling down your screen, with 24 events that come and go.
+  - Messages form out of the rain, fall with it, float up in bubbles, or fill the screen in huge letters. Add your own in its settings.
+  - ASCII drawings and big shaded pictures, turning 3D shapes, a clock, fireworks and a flood with fish.
+  - The rain can rise instead of fall, rewind like a tape, or stop in mid-air.
+  - Somebody walks home under an umbrella, a white rabbit hops by, and the rain plays a few old games with itself. Six events are rare.
+  - Eight color choices, four character sets, and sliders for size, density, speed, glow and brightness.
+
 ## 1.5.1
 - New switch in Settings, General: "Match the still picture" (Mac). The Mac's own Lock Screen shows a still of your wallpaper, instead of an old desktop picture, until the screen saver starts. Switching it off brings back the picture you had.
 

@@ -1,0 +1,929 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Code Rain Wallpaper</title>
+<script type="application/json" id="wallpaper-settings">
+{
+ "about": "Settings panel for the Backgrounds app. Each param is one #key=value option of this page.",
+ "name": "Code Rain",
+ "description": "Falling code with a mind of its own: messages, ASCII pictures, games, and sometimes it falls up.",
+ "params": [
+  {"key": "color", "label": "Color", "type": "select", "default": "green", "options": [["green", "Phosphor green"], ["amber", "Amber terminal"], ["ice", "Ice blue"], ["red", "Red alert"], ["violet", "Violet"], ["mono", "White"], ["rainbow", "Rainbow"], ["cycle", "Changes slowly"]]},
+  {"key": "glyphs", "label": "Characters", "type": "select", "default": "kata", "options": [["kata", "Mirrored katakana"], ["binary", "Binary"], ["hex", "Hexadecimal"], ["ascii", "Letters and symbols"]]},
+  {"key": "messages", "label": "Your messages", "type": "text", "default": "", "placeholder": "Hi Sam|Call Mom|Go outside", "help": "Separate them with | . They are mixed in with the built-in ones."},
+  {"key": "only", "label": "Only my messages", "type": "toggle", "default": false, "help": "Leaves out the built-in messages."},
+  {"key": "events", "label": "Events", "type": "select", "default": "normal", "options": [["off", "Off, just rain"], ["calm", "Now and then"], ["normal", "Normal"], ["busy", "Often"]]},
+  {"key": "rows", "label": "Rows of code", "type": "range", "min": 28, "max": 90, "step": 2, "default": 50, "help": "Fewer = bigger characters."},
+  {"key": "density", "label": "Density", "type": "range", "min": 0.3, "max": 2, "step": 0.1, "default": 1},
+  {"key": "fall", "label": "Fall speed", "type": "range", "min": 0.3, "max": 2.5, "step": 0.1, "default": 1},
+  {"key": "glow", "label": "Glow", "type": "range", "min": 0, "max": 2, "step": 0.1, "default": 1},
+  {"key": "bright", "label": "Brightness", "type": "range", "min": 0.3, "max": 1.3, "step": 0.05, "default": 1, "help": "Turn down for a calmer desktop behind your icons."},
+  {"key": "scanlines", "label": "Old monitor lines", "type": "toggle", "default": false},
+  {"key": "event", "label": "Repeat one event", "type": "select", "group": "testing", "default": "", "options": [["", "Off (normal)"], ["message", "message"], ["bigword", "bigword"], ["falling", "falling"], ["bubbles", "bubbles"], ["ascii", "ascii"], ["picture", "picture"], ["rise", "rise"], ["rewind", "rewind"], ["freeze", "freeze"], ["shape", "shape"], ["rabbit", "rabbit"], ["umbrella", "umbrella"], ["clock", "clock"], ["snake", "snake"], ["blocks", "blocks"], ["invaders", "invaders"], ["flood", "flood"], ["fireworks", "fireworks"], ["dejavu", "dejavu (rare)"], ["terminal", "terminal (rare)"], ["tunnel", "tunnel (rare)"], ["whale", "whale (rare)"], ["spectrum", "spectrum (rare)"], ["eyes", "eyes (rare)"], ["all", "All, one after another"]]},
+  {"key": "speed", "label": "Time speed", "type": "range", "min": 0.25, "max": 10, "step": 0.25, "default": 1, "group": "testing", "help": "Runs time faster (for testing)."},
+  {"key": "debug", "label": "Debug overlay", "type": "toggle", "default": false, "group": "testing"}
+ ]
+}
+</script>
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #000; }
+  canvas { width: 100vw; height: 100vh; display: block; }
+  #dbg { position: fixed; left: 8px; bottom: 8px; color: #fff; background: #000a; font: 12px monospace; padding: 3px 6px; }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<script>
+'use strict';
+/* =====================================================================
+   CODE RAIN: falling code with a mind of its own
+   Options (add to the end of the address, joined with &):
+     #color=green       green amber ice red violet mono rainbow cycle
+     #glyphs=kata       kata binary hex ascii
+     #messages=Hi|Yo    your own messages, separated by |      #only  leaves out the built-in ones
+     #events=normal     off calm normal busy
+     #rows=50           rows of characters (fewer = bigger)
+     #density=1  #fall=1  #glow=1  #bright=1  #scanlines
+     #event=message     test mode: repeat one event (or "all" to cycle through every event)
+     #speed=3           run time faster (for testing)
+     #debug             show the current event name
+   Events: message bigword falling bubbles ascii picture rise rewind freeze shape rabbit umbrella clock snake
+           blocks invaders flood fireworks | rare: dejavu terminal tunnel whale spectrum eyes
+   How it works: the simulation is a grid of cells (glyph + colour) on the CPU, uploaded as one tiny texture per
+   layer; a shader draws the glyphs from an atlas. Events draw into an overlay grid every frame (put / mask).
+   ===================================================================== */
+const params = new URLSearchParams(location.hash.slice(1));
+const num = (k, d, a, b) => { const v = parseFloat(params.get(k)); return isFinite(v) ? Math.min(b, Math.max(a, v)) : d; };
+const COLOR = params.get('color') || 'green';
+const GLYPHS = params.get('glyphs') || 'kata';
+const EVENTS_MODE = params.get('events') || 'normal';
+const ROWS = Math.round(num('rows', 50, 16, 140));
+const DENSITY = num('density', 1, 0.1, 3), FALL = num('fall', 1, 0.1, 5);
+const GLOW = num('glow', 1, 0, 3), BRIGHT = num('bright', 1, 0.1, 2);
+const SCAN = params.has('scanlines'), DEBUG = params.has('debug');
+const FORCE = params.get('event');
+const TIME_SCALE = num('speed', 1, 0.05, 30);
+const FPS = 30, ASPECT = 0.6;       // cell width / height
+
+// ---------------------------------------------------------------- utils
+const rand = (a, b) => a + Math.random() * (b - a);
+const randi = (a, b) => Math.floor(rand(a, b + 1));
+const pick = arr => arr[Math.floor(Math.random() * arr.length)];
+const chance = p => Math.random() < p;
+const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
+const smooth = (a, b, v) => { const t = clamp((v - a) / (b - a), 0, 1); return t * t * (3 - 2 * t); };
+const shuffle = a => { for (let i = a.length - 1; i > 0; i--) { const j = randi(0, i); [a[i], a[j]] = [a[j], a[i]]; } return a; };
+const hash = n => { const s = Math.sin(n * 127.1) * 43758.5453; return s - Math.floor(s); };
+function weighted(obj) {
+  const e = Object.entries(obj);
+  let r = Math.random() * e.reduce((a, [, w]) => a + w, 0);
+  for (const [k, w] of e) if ((r -= w) < 0) return k;
+  return e[0][0];
+}
+
+// ---------------------------------------------------------------- glyphs
+// Katakana as strokes on an 8 x 10 grid, so they look the same on every computer. Drawn mirrored.
+const KATA = `1 2 7 2 5 5,4 4 4 7 2 9|7 1 1 5,4.5 3.5 4.5 9|4 1 4 3,1 5 1 3 7 3 7 5 5 8 3 9|1 2 7 2,4 2 4 8,.5 8 7.5 8|1 3 7 3,5 1 5 9 4 8.5,5 3.5 1 8
+|1 3 7 3 6.5 9 5 8.5,3.5 1 3.3 5 1 9|1.5 3 6.5 3,1 6 7 6,3.5 1 4.5 9|3 1 1 5,2.5 2.5 7 2.5 6 6 3 9|2.5 1 1 5,2 3 7.5 3,5.5 3 5 6 3 9|1 2 7 2 7 8,1 8 7 8
+|.5 3 7.5 3,2.5 1 2.5 5.5,5.5 1 5.5 5.5 3 9|1.5 2 3 3,1 4.5 2.5 5.5,1 9 4 8 7 3.5|1 2 6.5 2 4.5 6 1 9,4.5 6 7.5 9|.5 4 7 3 5.5 5.5,2.5 1 2.5 8.5 7 8.5|1 2 2 4.5,7 1.5 6 6 2.5 9
+|3 1 1 5,2.5 2.5 7 2.5 5.5 6.5 2 9,3 4.5 6 6.5|6 1 1.5 2.5,.5 4.5 7.5 4.5,4 2 4 6 2 9|1 2 2 4,3.5 1.5 4.5 3.5,7 2 6 6 3 9|2 1.5 6 1.5,.5 4 7.5 4,4 4 4 6.5 2 9|3 1 3 9,3 4 6.5 6
+|.5 3.5 7.5 3.5,4 1 4 6 2 9|2 3 6 3,1 8 7 8|1 2 6.5 2 5 6 1 9,2.5 4.5 6.5 8|4 .5 4.5 2,1 3 6.5 3 1 7,4 5 4 9.5,5 5.5 7 7|6.5 1 5 6 1.5 9
+|2.5 3 1 8,5 2.5 7 8|1.5 1 1.5 8.5 7 8.5,1.5 5 6.5 3.5|1 2 7 2 6 6 2.5 9|.5 6 3 3 7.5 7.5|.5 3 7.5 3,4 1 4 9 3 8.5,2 5 1 8,6 5 7 8
+|.5 2 7.5 2 4 7,2.5 5 5 8.5|2 1.5 6 3,2 4.5 6 6,1.5 7.5 6.5 9|4 1 1 8.5 6.5 8,5 5.5 7 9|6.5 1 5 6 1 9,2 3.5 6 7.5|1.5 2 6.5 2,.5 5 7.5 5,3.5 2 3.5 8.5 7 8.5
+|.5 4 7 3 5.5 5.5,2.5 1.5 4 9|1.5 3 5.5 3 5 8,.5 8 7.5 8|1.5 2 6.5 2 6.5 8.5 1.5 8.5,2 5 6.5 5|2 1.5 6 1.5,1 4 7 4 5.5 7 3 9|2 1.5 2 6,6 1 6 6 4 9
+|2.5 2 2.5 6 1 9,4.5 1.5 4.5 8.5 7.5 6|2 1 2 8.5 7 5|1 2 7 2 7 8.5 1 8.5 1 2|1 4.5 1 2 7 2 6.5 6 3 9|1 2.5 3 4,1 9 5 7 7 3.5|1 2 7 2 6 6 2.5 9,1.5 4.8 6.3 4.8`
+  .split('|').map(g => g.trim().split(',').map(s => s.trim().split(/\s+/).map(Number)));
+const K0 = 96, BLOCK = K0 + KATA.length;                       // atlas slots: 0..94 ASCII 32..126, then katakana, then a block
+const EXTRA = [];                                              // accented and other letters used in your own messages
+const code = ch => { const c = ch.charCodeAt(0) - 32; return c >= 0 && c < 95 ? c : ch === '\u2588' ? BLOCK : EXTRA.includes(ch) ? BLOCK + 1 + EXTRA.indexOf(ch) : 31; };
+const kata = KATA.map((_, i) => K0 + i);
+const SETS = {
+  kata: [...kata, ...kata, ...'0123456789Z:.=*+-<>|"'].map(c => typeof c === 'string' ? code(c) : c),
+  binary: [...'01'].map(code),
+  hex: [...'0123456789ABCDEF'].map(code),
+  ascii: Array.from({ length: 94 }, (_, i) => i + 1),
+};
+const SET = SETS[GLYPHS] || SETS.kata;
+const rg = () => SET[Math.floor(Math.random() * SET.length)];
+
+// ---------------------------------------------------------------- colours: one brightness ramp per tint
+const hsl = (h, s, l) => { const f = n => { const k = (n + h * 12) % 12; return l - s * Math.min(l, 1 - l) * Math.max(-1, Math.min(k - 3, 9 - k, 1)); }; return [f(0), f(8), f(4)]; };
+const MAXL = 1.5;
+function ramp([r, g, b]) {        // brightness 0..1 = the colour, 1..1.5 = towards white (the glowing heads)
+  const lut = new Uint8Array(256 * 3);
+  for (let i = 0; i < 256; i++) {
+    const l = i / 255 * MAXL, base = Math.min(1, l) ** 1.35, w = clamp((l - 0.85) / 0.6, 0, 1) * 0.85;
+    [r, g, b].forEach((c, k) => { const deep = c * (0.55 + 0.45 * base); lut[i * 3 + k] = Math.round(255 * Math.sqrt(clamp(base * (deep + (1 - deep) * w), 0, 1))); });   // sqrt: more steps in the dark
+  }
+  return lut;
+}
+const THEMES = { green: [0.1, 1, 0.35], amber: [1, 0.62, 0.08], ice: [0.25, 0.75, 1], red: [1, 0.16, 0.14], violet: [0.68, 0.36, 1], mono: [0.82, 0.88, 0.92] };
+const TINT = { theme: 0, white: 1, red: 2, gold: 3, cyan: 4, pink: 5, green: 6, blue: 7, hue: 8 };
+const HUES = 24;
+const LUTS = [ramp(THEMES[COLOR] || THEMES.green), ramp([0.95, 1, 0.97]), ramp([1, 0.2, 0.18]), ramp([1, 0.72, 0.2]), ramp([0.25, 0.9, 1]), ramp([1, 0.35, 0.72]), ramp([0.2, 1, 0.4]), ramp([0.35, 0.58, 1])];
+for (let i = 0; i < HUES; i++) { const c = hsl(i / HUES, 1, 0.55), y = c[0] * 0.3 + c[1] * 0.59 + c[2] * 0.11, k = clamp(0.62 - y, 0, 0.45) * 0.75; LUTS.push(ramp(c.map(v => v + (1 - v) * k))); };
+const hueTint = v => TINT.hue + (((Math.floor(v * HUES) % HUES) + HUES) % HUES);
+
+// ---------------------------------------------------------------- WebGL
+const canvas = document.getElementById('c');
+const gl = canvas.getContext('webgl2', { antialias: false, alpha: false, powerPreference: 'low-power' });
+if (!gl) document.body.style.background = 'linear-gradient(#000, #021a0a)';
+canvas.addEventListener('webglcontextlost', () => setTimeout(() => location.reload(), 1500));
+const FRAG = `#version 300 es
+precision highp float;
+uniform sampler2D nearT, farT, atlas, bloomT;
+uniform vec2 res, nearCell, farCell, slot, origin;
+uniform float glow, bright, time, scan;
+out vec4 o;
+vec2 slotAt(float g) { return vec2(mod(g, 16.0), floor(g / 16.0)) * slot; }
+float h21(vec2 p) { return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
+void main() {
+  vec2 px = vec2(gl_FragCoord.x, res.y - gl_FragCoord.y) - 0.5;
+  vec2 pad = (slot - nearCell) * 0.5;
+  vec3 col = vec3(0.0);
+  vec2 fp = px + vec2(farCell.x * 0.35, 0.0);
+  ivec2 fc = ivec2(floor(fp / farCell));
+  vec4 f = texelFetch(farT, fc, 0);
+  vec2 sz = vec2(textureSize(atlas, 0));
+  float a = textureLod(atlas, (slotAt(floor(f.a * 255.0 + 0.5)) + pad + (fp - vec2(fc) * farCell + 0.5) / farCell * nearCell) / sz, 0.7).r;
+  col += f.rgb * f.rgb * a;
+  vec2 np = px + origin;
+  ivec2 nc = ivec2(floor(np / nearCell));
+  vec4 n = texelFetch(nearT, nc, 0);
+  vec3 nl = n.rgb * n.rgb;
+  vec2 at = slotAt(floor(n.a * 255.0 + 0.5)) + pad + np - vec2(nc) * nearCell;
+  a = texelFetch(atlas, ivec2(at + 0.5), 0).r;
+  col = col * (1.0 - 0.75 * a * max(nl.r, max(nl.g, nl.b))) + nl * a;
+  if (glow > 0.0) {
+    float halo = textureLod(atlas, (at + 0.5) / sz, log2(slot.y / 7.0)).r;
+    vec3 b = texture(bloomT, np / nearCell / vec2(textureSize(bloomT, 0))).rgb;
+    col += (nl * halo * 0.55 + b * b * 0.3) * glow;
+  }
+  if (scan > 0.5) { float l = 0.5 + 0.5 * cos(px.y / max(2.0, nearCell.y / 9.0) * 6.2832); col *= 0.72 + 0.38 * l; }
+  vec2 v = (gl_FragCoord.xy / res - 0.5);
+  col *= bright * (1.0 - 0.75 * dot(v, v));
+  col += (h21(gl_FragCoord.xy + fract(time) * 91.0) - 0.5) / 200.0;
+  o = vec4(col, 1.0);
+}`;
+let U = {}, bloom, blur;
+function initGL() {
+  const mk = (t, s) => { const x = gl.createShader(t); gl.shaderSource(x, s); gl.compileShader(x); if (!gl.getShaderParameter(x, gl.COMPILE_STATUS) && !gl.isContextLost()) throw new Error(gl.getShaderInfoLog(x)); return x; };
+  const p = gl.createProgram();
+  gl.attachShader(p, mk(gl.VERTEX_SHADER, '#version 300 es\nvoid main(){vec2 p=vec2(gl_VertexID==1?3.:-1.,gl_VertexID==2?3.:-1.);gl_Position=vec4(p,0.,1.);}'));
+  gl.attachShader(p, mk(gl.FRAGMENT_SHADER, FRAG));
+  gl.linkProgram(p); gl.useProgram(p);
+  for (const n of ['nearT', 'farT', 'atlas', 'bloomT', 'res', 'nearCell', 'farCell', 'slot', 'origin', 'glow', 'bright', 'time', 'scan']) U[n] = gl.getUniformLocation(p, n);
+  gl.bindVertexArray(gl.createVertexArray());
+  const tex = (unit, min) => { const t = gl.createTexture(); gl.activeTexture(gl.TEXTURE0 + unit); gl.bindTexture(gl.TEXTURE_2D, t);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, min); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE); return t; };
+  tex(0, gl.LINEAR); tex(1, gl.LINEAR); tex(2, gl.LINEAR_MIPMAP_LINEAR); tex(3, gl.LINEAR);
+  gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+  gl.uniform1i(U.nearT, 0); gl.uniform1i(U.farT, 1); gl.uniform1i(U.atlas, 2); gl.uniform1i(U.bloomT, 3);
+  gl.uniform1f(U.glow, GLOW); gl.uniform1f(U.bright, BRIGHT); gl.uniform1f(U.scan, SCAN ? 1 : 0);
+}
+function buildAtlas(cw, ch) {      // each glyph drawn at its exact size in device pixels
+  const pad = Math.ceil(ch * 0.12), sw = cw + pad * 2, sh = ch + pad * 2;
+  const cv = document.createElement('canvas'); cv.width = sw * 16; cv.height = sh * 16;
+  const c = cv.getContext('2d', { willReadFrequently: true });
+  c.fillStyle = '#000'; c.fillRect(0, 0, cv.width, cv.height);
+  c.fillStyle = c.strokeStyle = '#fff'; c.lineCap = 'round'; c.lineJoin = 'round';
+  c.textAlign = 'center'; c.textBaseline = 'alphabetic';
+  let size = ch * 0.86; const face = s => `600 ${s}px ui-monospace, "SF Mono", Menlo, Consolas, "DejaVu Sans Mono", monospace`;
+  c.font = face(size); const mw = c.measureText('M').width; if (mw > cw * 1.02) { size *= cw * 1.02 / mw; c.font = face(size); }
+  const at = i => [(i % 16) * sw + pad, Math.floor(i / 16) * sh + pad];
+  for (let i = 1; i < 95; i++) { const [x, y] = at(i); c.fillText(String.fromCharCode(32 + i), x + cw / 2, y + ch * 0.77); }
+  EXTRA.forEach((e, i) => { const [x, y] = at(BLOCK + 1 + i), w = c.measureText(e).width; c.save(); c.translate(x + cw / 2, y + ch * 0.77); if (w > cw * 1.05) c.scale(cw * 1.05 / w, 1); c.fillText(e, 0, 0); c.restore(); });
+  c.lineWidth = Math.max(1, ch * 0.082);
+  KATA.forEach((g, i) => {
+    const [x, y] = at(K0 + i), w = cw * 0.92, h = ch * 0.8;
+    for (const s of g) { c.beginPath(); for (let k = 0; k < s.length; k += 2) c.lineTo(x + cw / 2 - (s[k] - 4) / 8 * w, y + ch * 0.09 + s[k + 1] / 10 * h); c.stroke(); }
+  });
+  { const [x, y] = at(BLOCK); c.fillRect(x, y, cw, ch); }
+  gl.activeTexture(gl.TEXTURE2);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, cv);
+  gl.generateMipmap(gl.TEXTURE_2D);
+  gl.uniform2f(U.slot, sw, sh);
+}
+
+// ---------------------------------------------------------------- rain
+const world = { t: 0, flow: 1, dir: 1, tint: 0, rainGain: 1, hush: 1, hushNow: 1, ripples: [], tintFn: null, shake: 0 };
+class Rain {
+  constructor(cols, rows, far) {
+    this.cols = cols; this.rows = rows; this.far = far; const n = cols * rows;
+    this.L = new Float32Array(n); this.T = new Uint8Array(n); this.G = new Uint8Array(n).map(rg); this.out = new Uint8Array(n * 4);
+    this.drops = [];
+    const target = Math.round(cols * (far ? 1.1 : 1.25) * DENSITY);
+    for (let i = 0; i < target; i++) { const d = this.drop({}); d.y = rand(-rows * 0.4, rows + d.len); this.drops.push(d); }
+  }
+  drop(d) {
+    d.x = randi(0, this.cols - 1); d.dir = world.dir; d.tint = world.tint;
+    d.len = rand(0.18, 0.85) * this.rows; d.v = rand(5, 17) * (this.far ? 0.8 : 1) * this.rows / 50;
+    d.gain = chance(0.3) ? rand(0.85, 1.05) : rand(0.4, 0.8); d.wait = 0; d.y = -1; d.last = -99; d.white = chance(0.7);
+    return d;
+  }
+  update(dt) {
+    const { cols, rows, L, T, G } = this;
+    L.fill(0);
+    for (const d of this.drops) {
+      if (d.wait > 0) { d.wait -= dt; if (d.wait > 0) continue; this.drop(d); }
+      d.y += d.v * dt * world.flow * FALL;
+      if (d.y - d.len > rows) { d.wait = rand(0.05, 2.2); continue; }
+      if (d.y < -2 && world.flow < 0) { d.y = rows + d.len - 1; d.x = randi(0, cols - 1); }     // rewinding
+      const head = Math.floor(d.y);
+      if (head !== d.last) { d.last = head; const r = d.dir > 0 ? head : rows - 1 - head; if (r >= 0 && r < rows) G[r * cols + d.x] = rg(); }
+      const from = Math.max(0, head - Math.ceil(d.len)), to = Math.min(rows - 1, head);
+      for (let k = from; k <= to; k++) {
+        const q = (d.y - k) / d.len; if (q > 1) continue;
+        let l = d.gain * Math.max(0, 1 - q) ** 0.85 * (0.78 + 0.22 * hash(k * 7 + d.x));
+        if (k === head) l = d.white ? 1.4 * (0.55 + 0.45 * d.gain) : Math.min(1, d.gain * 1.3); else if (k === head - 1) l = Math.min(1.05, l * 1.35);
+        const i = (d.dir > 0 ? k : rows - 1 - k) * cols + d.x;
+        if (l > L[i]) { L[i] = l; T[i] = d.tint; }
+      }
+    }
+    for (let k = Math.ceil(cols * rows * 0.35 * dt); k > 0; k--) G[Math.floor(Math.random() * G.length)] = rg();
+  }
+}
+
+// ---------------------------------------------------------------- overlay the events draw into (cleared every frame)
+let C = 0, R = 0, GR = 0, near, far, OL, OG, OT, D, DT, shift, cellW, cellH;
+function put(x, y, g, l = 1, tint = 0) {
+  x = Math.round(x); y = Math.round(y);
+  if (x < 0 || y < 0 || x >= C || y >= R || l <= 0) return;
+  const i = y * C + x; if (l < OL[i]) return;
+  OL[i] = l; OG[i] = typeof g === 'string' ? code(g) : g; OT[i] = tint;
+}
+function text(x, y, s, l = 1, tint = 0, gap = 1) { for (let i = 0; i < s.length; i++) if (s[i] !== ' ') put(x + i * gap, y, s[i], l, tint); }
+function sprite(x, y, lines, l = 1, tint = 0) { lines.forEach((s, j) => text(Math.round(x), Math.round(y) + j, s, l, tint)); }
+// Holds the rain back (0..1) so that what is drawn there can be read. Eases in and out by itself.
+function mask(x, y, w, h, a = 0.9) {
+  const x0 = Math.max(0, Math.round(x)), y0 = Math.max(0, Math.round(y)), x1 = Math.min(C, Math.round(x + w)), y1 = Math.min(R, Math.round(y + h));
+  for (let j = y0; j < y1; j++) for (let i = x0; i < x1; i++) if (a > DT[j * C + i]) DT[j * C + i] = a;
+}
+
+function compose(rain, dt) {
+  const { cols, rows, L, T, G, out } = rain, isFar = rain.far, wide = COLOR === 'rainbow' || COLOR === 'cycle';
+  const gain = world.rainGain * world.hushNow, cyc = world.t / 240, fn = world.tintFn, rip = world.ripples, ease = 1 - Math.exp(-dt * 5);
+  if (!isFar) for (let i = 0; i < D.length; i++) D[i] += (DT[i] - D[i]) * ease;
+  for (let r = 0, o = 0; r < rows; r++) {
+    const s = isFar ? 0 : shift[r];
+    for (let c = 0; c < cols; c++, o += 4) {
+      let cc = c - s; if (cc < 0) cc += cols; else if (cc >= cols) cc -= cols;
+      const i = r * cols + cc;
+      let l = L[i] * gain, t = T[i], g = G[i];
+      if (isFar) { const k = Math.min(R - 1, Math.floor(r / rows * R)) * C + Math.min(C - 1, Math.floor(c / cols * C)); l = Math.min(0.9, l) * 0.5 * (1 - D[k]); }
+      else {
+        l *= 1 - D[i];
+        for (const p of rip) { const dx = (cc - p.x) * ASPECT, dy = r - p.y, q = Math.sqrt(dx * dx + dy * dy) - p.r; if (q > -p.w && q < 1) l += p.a * (1 + q / p.w) * (0.35 + l); }
+        if (OL[i] > 0 && OL[i] >= l * 0.8) { l = OL[i]; t = OT[i]; g = OG[i]; }
+      }
+      if (t === 0) { if (fn) t = fn(c / cols, r / rows); if (t === 0 && wide) t = COLOR === 'cycle' ? hueTint(cyc + r / rows * 0.08) : hueTint(c / cols + world.t * 0.01); }
+      const lut = LUTS[t], k = Math.min(255, Math.floor(l / MAXL * 255)) * 3;
+      out[o] = lut[k]; out[o + 1] = lut[k + 1]; out[o + 2] = lut[k + 2]; out[o + 3] = l > 0.004 ? g : 0;
+    }
+  }
+}
+
+// A soft blur of the cell colours: the light the characters throw on the glass around them.
+const KX = [0.04, 0.1, 0.17, 0.22, 0.17, 0.1, 0.04].map(v => v / 0.84), KY = [0.1, 0.24, 0.32, 0.24, 0.1];
+function makeBloom() {
+  const src = near.out;
+  for (let r = 0; r < R; r++) for (let c = 0; c < C; c++) {
+    let a = 0, b = 0, d = 0;
+    for (let k = 0; k < 7; k++) { const x = c + k - 3; if (x < 0 || x >= C) continue; const i = (r * C + x) * 4, w = KX[k]; a += src[i] * src[i] * w; b += src[i + 1] * src[i + 1] * w; d += src[i + 2] * src[i + 2] * w; }
+    const o = (r * C + c) * 3; blur[o] = a; blur[o + 1] = b; blur[o + 2] = d;
+  }
+  for (let r = 0; r < R; r++) for (let c = 0; c < C; c++) {
+    let a = 0, b = 0, d = 0;
+    for (let k = 0; k < 5; k++) { const y = r + k - 2; if (y < 0 || y >= R) continue; const i = (y * C + c) * 3, w = KY[k]; a += blur[i] * w; b += blur[i + 1] * w; d += blur[i + 2] * w; }
+    const o = (r * C + c) * 4; bloom[o] = Math.sqrt(a); bloom[o + 1] = Math.sqrt(b); bloom[o + 2] = Math.sqrt(d); bloom[o + 3] = 255;
+  }
+}
+
+// ---------------------------------------------------------------- words
+const BUILTIN = ['Hello, world', 'Good things take time', 'Look up more often', 'You are here', 'Everything is numbers', 'Have you tried turning it off and on again?',
+  'It works on my machine', 'There is no place like 127.0.0.1', 'Drink some water', 'Is this thing on?', 'Take a deep breath', 'The rain knows your name', 'Knock knock',
+  'Loading reality... 99%', 'All your tabs are still open', 'Nothing to see here', 'Stretch your shoulders', 'We are all made of code', 'Somewhere a server is dreaming',
+  '10 PRINT "HI" : GOTO 10', 'Stay curious', 'The cat walked over the keyboard', 'Do not feed the bugs', 'It is later than you think', 'rm -rf worries', 'sudo make me a sandwich',
+  'Error 404: motivation not found', 'You found a secret message', 'Be kind, rewind', 'Tiny steps still count', 'Undefined is not a function', 'Save your work'];
+const SHORT = ['HELLO', 'WAKE UP', 'BREATHE', 'FOCUS', 'NICE', 'ERROR', 'LOVE', 'HI THERE', 'DREAM', 'LISTEN', 'YES', 'GO', 'WOW', 'OK', 'PLAY'];
+const clean = s => s.replace(/[\u2018\u2019]/g, "'").replace(/[\u201c\u201d]/g, '"').replace(/\u2026/g, '...').normalize('NFC').replace(/[^\p{L}\p{N}\p{P}\p{Sm}\p{Sc}`^ ]|[^\0-\uffff]/gu, '').replace(/\s+/g, ' ').trim().slice(0, 120);
+const MINE = (params.get('messages') || '').split('|').map(clean).filter(Boolean);
+for (const ch of MINE.join('')) if (ch > '~' && !EXTRA.includes(ch) && EXTRA.length < 255 - BLOCK) EXTRA.push(ch);
+const ONLY = params.has('only') && MINE.length > 0;
+function timely() {
+  const d = new Date(), h = d.getHours();
+  return [h < 5 ? 'Still awake?' : h < 12 ? 'Good morning' : h < 18 ? 'Good afternoon' : 'Good evening', 'Happy ' + d.toLocaleDateString('en-US', { weekday: 'long' }),
+    d.toLocaleDateString('en-US', { month: 'long', day: 'numeric' }), h >= 23 || h < 5 ? 'Go to bed' : 'Carry on'];
+}
+let recent = [];
+function phrase(max = 999) {
+  let all = MINE.length && (ONLY || chance(0.5)) ? MINE : chance(0.2) ? timely() : BUILTIN;
+  if (ONLY && !all.some(s => s.length <= max)) all = MINE.map(s => s.length <= max ? s : s.slice(0, max - 2).replace(/\s+\S*$/, '') + '...');
+  let list = all.filter(s => s.length <= max); if (!list.length) list = ['Hello'].filter(s => s.length <= max);
+  const fresh = list.filter(s => !recent.includes(s)); const s = pick(fresh.length ? fresh : list.length ? list : ['Hi']);
+  recent.push(s); if (recent.length > 14) recent.shift();
+  return s;
+}
+function wrap(s, w) {
+  const lines = ['']; for (const word of s.split(' ')) { const l = lines[lines.length - 1]; if (l && (l + ' ' + word).length > w) lines.push(word); else lines[lines.length - 1] = l ? l + ' ' + word : word; }
+  return lines.map(l => l.slice(0, w));
+}
+
+// ---------------------------------------------------------------- pictures: anything a canvas can draw, as cells
+const SHADE = " .,:;i+x*o%8#@";
+function raster(rows, wide, draw, cut = 0.25) {      // draw(ctx, w, h) in square units; returns {w, h, cells}
+  const S = 8, h = Math.max(1, Math.round(rows)), w = Math.max(1, Math.round(rows * wide / ASPECT));
+  const cv = document.createElement('canvas'); cv.width = Math.ceil(w * S * ASPECT); cv.height = h * S;
+  const c = cv.getContext('2d', { willReadFrequently: true }); draw(c, cv.width, cv.height);
+  const d = c.getImageData(0, 0, cv.width, cv.height).data, cells = [];
+  let lo = 1, hi = 0;
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    let a = 0, l = 0, n = 0;
+    for (let j = y * S; j < (y + 1) * S; j += 2) for (let i = Math.floor(x * S * ASPECT); i < Math.min(cv.width, (x + 1) * S * ASPECT); i += 2) {
+      const k = (j * cv.width + i) * 4, al = d[k + 3] / 255; a += al; l += al * (d[k] * 0.35 + d[k + 1] * 0.5 + d[k + 2] * 0.15) / 255; n++;
+    }
+    if (!n || a / n < cut) continue;
+    l /= a; lo = Math.min(lo, l); hi = Math.max(hi, l); cells.push({ x, y, l, a: a / n });
+  }
+  for (const q of cells) { q.v = hi - lo > 0.08 ? (q.l - lo) / (hi - lo) : 1; }
+  let mean = 0; for (const q of cells) mean += q.v / cells.length;
+  if (mean < 0.55 && mean > 0.02) { const g = Math.max(0.45, Math.log(0.55) / Math.log(mean)); for (const q of cells) q.v = q.v ** g; }
+  return { w, h, cells };
+}
+const BIGF = '800 100px "Arial Black", "Helvetica Neue", Arial, sans-serif', ruler = document.createElement('canvas').getContext('2d');
+const bigWidth = s => { ruler.font = BIGF; return ruler.measureText(s).width / 74; };      // in letter heights
+const bigText = (s, rows) => {
+  const f = BIGF, w = bigWidth(s);
+  return raster(rows, w, (g, W, H) => { g.font = f; g.fillStyle = '#fff'; g.scale(W / (w * 74), H / 78); g.fillText(s, 0, 75); }, 0.4);
+};
+const emoji = (e, rows, flip) => raster(rows, 1, (g, W, H) => {
+  if (flip) { g.translate(W, 0); g.scale(-1, 1); }
+  g.font = `${H * 0.8}px "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", sans-serif`; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(e, W / 2, H * 0.54);
+}, 0.3);
+const HAS_EMOJI = (() => {      // colour emoji available?
+  try { const c = document.createElement('canvas'); c.width = c.height = 24; const g = c.getContext('2d'); g.font = '18px "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", sans-serif'; g.fillText('\u{1F34E}', 0, 19);
+    const d = g.getImageData(0, 0, 24, 24).data; for (let i = 0; i < d.length; i += 4) if (d[i + 3] > 200 && Math.abs(d[i] - d[i + 1]) > 40) return true; } catch (e) {} return false;
+})();
+
+// ---------------------------------------------------------------- event helpers
+function* wait(s) { while (s > 0) s -= yield; }
+const place = (pic, x, y, make) => pic.cells.map(q => ({ x: Math.round(x) + q.x, y: Math.round(y) + q.y, ...make(q) }));
+const shaded = tint => q => ({ ch: SHADE[clamp(Math.floor(1 + q.v * (SHADE.length - 1)), 1, SHADE.length - 1)], l: 0.22 + q.v * 0.98, tint });
+/* Brings a list of cells {x, y, ch, l, tint} together out of the rain, holds them, and lets them go.
+   how: drop (streaks fall into place) | rise | condense | scan      out: crumble | float | fade | scan */
+function* form(cells, { how = 'drop', out = 'crumble', hold = 5, spread = 1.8, live = null } = {}) {
+  let minY = R, maxY = 0, minX = C, maxX = 0;
+  for (const c of cells) { minY = Math.min(minY, c.y); maxY = Math.max(maxY, c.y); minX = Math.min(minX, c.x); maxX = Math.max(maxX, c.x); }
+  const V = R * 1.1, span = Math.max(1, maxY - minY);
+  let end = 0;
+  for (const c of cells) {
+    c.d = how === 'scan' ? (c.y - minY) / span * spread + hash(c.x * 3 + c.y) * 0.15 : rand(0, spread) + (how === 'drop' ? (maxY - c.y) / span * 0.6 : how === 'rise' ? (c.y - minY) / span * 0.6 : 0);
+    c.in = c.d + (how === 'drop' ? (c.y + 4) / V : how === 'rise' ? (R - c.y + 4) / V : 0.1); c.lock = c.in + rand(0.15, 0.7); end = Math.max(end, c.lock);
+  }
+  const guard = a => { for (const c of cells) if (c.lock < t + 0.6) mask(c.x - 1, c.y - 1, 3, 3, a); };
+  let t = 0;
+  while (t < end + hold) {
+    guard(0.93);
+    for (const c of cells) {
+      if (t < c.d) continue;
+      if (t < c.in) {
+        if (how === 'drop' || how === 'rise') { const s = how === 'drop' ? 1 : -1, y = s > 0 ? -4 + (t - c.d) * V : R + 4 - (t - c.d) * V; for (let k = 0; k < 4; k++) put(c.x, y - k * s, rg(), (k ? 0.7 : 1.3) - k * 0.15, c.tint); }
+        continue;
+      }
+      const flash = 0.7 * Math.max(0, 1 - (t - c.lock) / 0.5) * (t > c.lock ? 1 : 0.6);
+      const moved = live ? live(c, t) : 0;
+      put(c.x, c.y, t < c.lock ? rg() : c.ch, c.l * (0.93 + 0.07 * Math.sin(t * 2.3 + c.x * 0.7 + c.y)) + flash + moved, c.tint);
+    }
+    t += yield;
+  }
+  for (const c of cells) c.d = out === 'scan' ? (c.y - minY) / span * 1.2 : rand(0, 1.3);
+  for (let u = 0; u < 4; u += yield) {
+    if (u < 0.8) for (const c of cells) if (u < c.d) mask(c.x - 1, c.y - 1, 3, 3, 0.8);
+    for (const c of cells) {
+      const q = u - c.d;
+      if (q < 0) { put(c.x, c.y, c.ch, c.l, c.tint); continue; }
+      if (out === 'crumble') put(c.x, c.y + q * q * R * 0.55, chance(0.15) ? rg() : c.ch, c.l * (1 - q / 3), c.tint);
+      else if (out === 'float') put(c.x + Math.sin(q * 3 + c.x) * q, c.y - q * q * R * 0.35, chance(0.1) ? rg() : c.ch, c.l * (1 - q / 2.6), c.tint);
+      else if (q < 0.6) put(c.x, c.y, rg(), c.l * (1 - q / 0.6), c.tint);
+    }
+  }
+}
+function ground(x, w) { for (let i = -w; i <= w; i++) put(x + i, GR + 1, hash(Math.round(x + i)) > 0.8 ? '.' : '-', 0.55 * (1 - Math.abs(i) / w), 0); }
+const bang = (x, y, a = 0.9, v = 26, w = 5) => world.ripples.push({ x, y, r: 0, v, a, w });
+let bits = [];           // loose characters: sparks, splashes
+const bit = (x, y, vx, vy, life, g, l, tint, grav = 0, trail = false) => { if (bits.length < 2500) bits.push({ x, y, vx, vy, life, max: life, g, l, tint, grav, trail }); };
+function stepBits(dt) {
+  for (const b of bits) { b.life -= dt; b.vy += b.grav * dt; b.x += b.vx * dt; b.y += b.vy * dt; const l = b.l * Math.min(1, b.life / b.max * 1.6); put(b.x, b.y, chance(0.1) ? rg() : b.g, l, b.tint); if (b.trail) { put(b.x - b.vx * 0.06, b.y - b.vy * 0.06, b.g, l * 0.55, b.tint); put(b.x - b.vx * 0.12, b.y - b.vy * 0.12, '.', l * 0.35, b.tint); } }
+  bits = bits.filter(b => b.life > 0 && b.y < R + 2);
+}
+const ease = (from, to, s, f) => (function* () { for (let t = 0; t < s; t += yield) f(from + (to - from) * smooth(0, s, t)); f(to); })();
+const spot = (w, h) => [Math.round(rand(0.18, 0.82) * Math.max(0, C - w)), Math.round(rand(0.15, 0.75) * Math.max(0, R - h))];
+
+// ---------------------------------------------------------------- EVENTS: words
+function* message() {
+  const gap = C > 70 ? 2 : 1, lines = wrap(phrase(), Math.floor(C * 0.72 / gap)), cells = [], tint = pick([TINT.white, TINT.white, 0]);
+  const y0 = Math.round(rand(0.25, 0.65) * R - lines.length);
+  lines.forEach((s, j) => { const x0 = Math.round((C - s.length * gap) / 2); for (let i = 0; i < s.length; i++) if (s[i] !== ' ') cells.push({ x: x0 + i * gap, y: y0 + j * 2, ch: s[i], l: 1.15, tint }); });
+  yield* form(cells, { how: pick(['drop', 'drop', 'rise', 'condense']), out: pick(['crumble', 'crumble', 'float', 'fade']), hold: 4 + cells.length * 0.06 });
+}
+const upper = s => s.toUpperCase();
+function* bigword() {              // huge letters: one word, or a phrase over a few lines
+  const long = MINE.length ? chance(0.75) : chance(0.45), s = upper(long ? phrase(26) : ONLY ? phrase(26) : pick(SHORT));
+  let best = null;                 // the line breaks that give the biggest letters
+  for (let w = Math.max(...s.split(' ').map(q => q.length)); w <= s.length; w++) {
+    const L = wrap(s, w), widest = Math.max(...L.map(q => bigWidth(q))), rows = Math.min(R * 0.34, C * 0.86 * ASPECT / widest, R * 0.66 / L.length / 1.3);
+    if (!best || rows > best.rows) best = { L, rows };
+  }
+  if (best.rows < 8 || s.endsWith('...')) return yield* message();
+  const cells = [], h = Math.round(best.rows), step = Math.round(h * 1.3), y0 = (R - step * best.L.length + step - h) * 0.45;
+  best.L.forEach((q, j) => { const pic = bigText(q, h); cells.push(...place(pic, (C - pic.w) / 2, y0 + j * step, () => ({ ch: rg(), l: rand(0.8, 1.12), tint: 0 }))); });
+  yield* form(cells, { how: pick(['drop', 'rise', 'scan']), out: pick(['crumble', 'float']), hold: 5 + best.L.length, live: c => { if (chance(0.01)) c.ch = rg(); return 0; } });
+}
+function* falling() {              // whole lines of text fall through the rain, and some are written top to bottom
+  const list = [], n = clamp(Math.round(C / 24), 2, 6);
+  for (let i = 0; i < n; i++) {
+    const down = chance(0.45), s = phrase(down ? Math.floor(R * 0.7) : Math.floor(C * 0.5));
+    list.push({ s, down, x: Math.round(down ? (i + rand(0.2, 0.8)) / n * C : rand(0.03, 0.97) * Math.max(0, C - s.length)), y: -i * rand(5, 9) - 2, v: rand(5, 7.5) * R / 50, tint: pick([TINT.white, 0]) });
+  }
+  while (list.some(m => m.y - (m.down ? m.s.length : 0) < R + 1)) {
+    const dt = yield;
+    for (const m of list) {
+      m.y += m.v * dt; const y = Math.floor(m.y);
+      if (m.down) { mask(m.x - 1, y - m.s.length, 3, m.s.length + 1, 0.92); for (let i = 0; i < m.s.length; i++) if (m.s[i] !== ' ') put(m.x, y - m.s.length + 1 + i, m.s[i], 1.15, m.tint); put(m.x, y + 1, rg(), 1.4, m.tint); }
+      else {
+        mask(m.x - 2, y - 1, m.s.length + 4, 3, 0.95); text(m.x, y, m.s, 1.2, m.tint);
+        for (let i = 0; i < m.s.length; i++) if (m.s[i] !== ' ') for (let k = 1, z = 2 + hash(i * 5 + m.x) * 7; k < z; k++) put(m.x + i, y - k - 1, near.G[((((y - k - 1) % R) + R) % R) * C + clamp(m.x + i, 0, C - 1)], 0.42 * (1 - k / z), m.tint);
+      }
+    }
+  }
+}
+function* bubbles() {              // words float up instead
+  const list = Array.from({ length: clamp(Math.round(C / 18), 3, 8) }, (_, i) => { const s = phrase(Math.min(26, Math.floor(C * 0.6))); return { s, x: rand(1, Math.max(1, C - s.length - 5)), y: R + 2 + i * rand(4, 9), v: rand(3.5, 6) * R / 50, p: rand(0, 6), tint: pick([TINT.gold, TINT.cyan, TINT.pink, TINT.white]) }; });
+  while (list.some(m => m.y > -4)) {
+    const dt = yield;
+    for (const m of list) {
+      m.y -= m.v * dt; m.p += dt; const x = Math.round(m.x + Math.sin(m.p * 0.9) * 2.5), y = Math.round(m.y), w = m.s.length + 4;
+      mask(x - 1, y - 2, w + 2, 5, 0.95);
+      text(x + 1, y - 1, '.' + '-'.repeat(w - 4) + '.', 0.6, m.tint); text(x, y, '( ' + m.s + ' )', 1.1, m.tint); text(x + 1, y + 1, "'" + '-'.repeat(w - 4) + "'", 0.6, m.tint);
+      if (chance(dt * 3)) bit(x + rand(0, w), y + 2, 0, rand(1, 3), 1, pick(['o', '.', "'"]), 0.7, m.tint);
+    }
+  }
+}
+
+// ---------------------------------------------------------------- EVENTS: pictures
+const ART = [String.raw`
+      |\__/,|   (^\
+    _.|o o  |_   ) )
+  -(((---(((--------`, String.raw`
+         (  (   (
+          )  )   )
+         (  (   (
+      .-------------.
+      |~~~~~~~~~~~~~|__
+      |             |  \
+      |  c o d e    |   |
+      |       i n   |   |
+      |             |__/
+       \           /
+        '---------'
+    =====================`, String.raw`
+                 .---.
+              .-'     '-.
+             /  o  o  o  \
+      ______/_____________\______
+   .-'  *    *    *    *    *    '-.
+  (_________________________________)
+       '--.___.---------.___.--'
+              /  :  :  \
+             /  :  :  : \
+            /  :  \o/  : \
+           /  :    |    : \
+          /  :    / \    : \ `, String.raw`
+            .
+           / \
+          /   \
+         /_____\
+         | .-. |
+         |( @ )|
+         | '-' |
+         |  1  |
+         |  0  |
+        /|  1  |\
+       / |  0  | \
+      /  |     |  \
+     /___|_____|___\
+          )###(
+         ( *#* )
+          ( * )
+            .  `, String.raw`
+      .------------------------------.
+      | .--------------------------. |
+      | |  > run dream.exe         | |
+      | |                          | |
+      | |  dreaming...             | |
+      | |  [############......]    | |
+      | |                          | |
+      | |  > _                     | |
+      | '--------------------------' |
+      '-------------.--.-------------'
+             _______|__|_______
+            / ::::::::::::::: /|
+           /_________________/ /
+           |_________________|/ `, String.raw`
+       .-"""""""-.
+      /           \
+     |  .--. .--.  |
+     | ( () | () ) |
+     |  '--' '--'  |
+      \     ^     /
+       \  |||||  /
+        | |||||  |
+        '._____.'
+      _           _
+     ( '-._   _.-' )
+      '-._ '-' _.-'
+      _.-' .-. '-._
+     (__.-'   '-.__)`, String.raw`
+              |    |    |
+             )_)  )_)  )_)
+            )___))___))___)\
+           )____)____)_____)\\
+         _____|____|____|____\\\__
+  -------\                      /-------
+   ~~~ ~~ \  o   o   o   o   o /  ~~ ~~~
+     ~~ ~~~ ~~~~ ~~~ ~~ ~~~~ ~~~ ~~
+        ~~~   ~~~~    ~~~   ~~~ `];
+function* ascii() {
+  const fits = ART.map(a => a.replace(/^\n/, '').split('\n')).filter(a => a.length < R - 2 && Math.max(...a.map(s => s.length)) < C - 2);
+  if (!fits.length) return yield* message();
+  let art = pick(fits); if (fits.length > 1 && art === ascii.last) art = pick(fits);
+  const pad = Math.min(...art.filter(s => s.trim()).map(s => s.search(/\S/))); art = art.map(s => s.slice(pad));
+  const w = Math.max(...art.map(s => s.length)), [x, y] = spot(w, art.length), cells = [], tint = pick([TINT.white, 0]);
+  art.forEach((s, j) => { for (let i = 0; i < s.length; i++) if (s[i] !== ' ') cells.push({ x: x + i, y: y + j, ch: s[i], l: 1.1, tint }); });
+  yield* form(cells, { how: pick(['drop', 'scan', 'condense']), out: pick(['crumble', 'fade', 'float']), hold: 7 });
+}
+const PICS = ['\u{1F431}', '\u{1F989}', '\u{1F47E}', '\u{1F916}', '\u{1F480}', '\u{1F680}', '\u{1F98B}', '\u{1F419}', '\u{1F433}', '\u{1F339}', '\u{1F409}', '\u{1F98A}', '\u{1F43C}', '\u{1F996}', '\u{1F6F8}', '\u{1F98C}', '\u{1F41D}', '\u{1F984}', '\u{1F435}', '\u{1F438}', '\u{1F40C}', '\u{1F332}'];
+function* picture() {              // big shaded ASCII picture
+  if (!HAS_EMOJI) return yield* ascii();
+  const m = new Date().getMonth(), all = m === 11 ? [...PICS, '\u{1F384}', '\u26C4', '\u{1F385}'] : m === 9 ? [...PICS, '\u{1F383}', '\u{1F47B}'] : PICS;
+  const rows = Math.min(R * rand(0.6, 0.8), C * ASPECT * 0.9), pic = emoji(pick(all), rows), [x, y] = spot(pic.w, pic.h), out = pick(['crumble', 'float', 'scan']);
+  const sweep = c => { const q = (c.x + c.y - x - y) / (pic.w + pic.h); return t => 0.35 * Math.max(0, 1 - Math.abs(((t * 0.18) % 1.6) - q) * 9); };
+  const cells = place(pic, x, y, shaded(0)); for (const c of cells) c.sw = sweep(c);
+  yield* form(cells, { how: pick(['drop', 'scan', 'condense', 'rise']), out, hold: 8, live: (c, t) => c.sw(t) });
+}
+function* clock() {
+  const now = () => { const d = new Date(); return d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }).replace(/[^\d:]/g, ''); };
+  let s = now(), pic = bigText(s, R * 0.36); if (pic.w > C * 0.8) pic = bigText(s, R * 0.36 * C * 0.8 / pic.w);
+  const x = Math.round((C - pic.w) / 2), y = Math.round((R - pic.h) * 0.42), d = new Date().toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric' });
+  const cells = place(pic, x, y, () => ({ ch: rg(), l: rand(0.75, 1.05), tint: 0 }));
+  if (d.length * 2 < C) [...d].forEach((ch, i) => { if (ch !== ' ') cells.push({ x: Math.round((C - d.length * 2) / 2) + i * 2, y: y + pic.h + 2, ch, l: 1.1, tint: TINT.white, fix: 1 }); });
+  yield* form(cells, { how: 'drop', out: 'crumble', hold: 8, live: c => { if (!c.fix && chance(0.02)) c.ch = rg(); return 0; } });
+}
+function* shape() {                // a turning 3D object lit by the code
+  const kind = shape.next = (shape.next === undefined ? randi(0, 3) : shape.next + 1) % 4, S = Math.min(R * 0.4, C * ASPECT * 0.42), cx = C * rand(0.35, 0.65), cy = R * 0.5, Z = new Float32Array(C * R), N = [], st = 0.8 * ASPECT / S;
+  if (kind === 0) for (let a = 0; a < 6.283; a += st) for (let b = 0; b < 6.283; b += st * 2.6) { const r = 0.68 + 0.3 * Math.cos(b); N.push([r * Math.cos(a), 0.3 * Math.sin(b), r * Math.sin(a), Math.cos(b) * Math.cos(a), Math.sin(b), Math.cos(b) * Math.sin(a), 1]); }
+  if (kind === 1) for (let f = 0; f < 6; f++) for (let u = -1; u <= 1.001; u += st * 1.4) for (let v = -1; v <= 1.001; v += st * 1.4) { const p = [0, 0, 0], n = [0, 0, 0], k = f >> 1, s = f & 1 ? 1 : -1; p[k] = s; n[k] = s; p[(k + 1) % 3] = u; p[(k + 2) % 3] = v; const e = Math.max(Math.abs(u), Math.abs(v)) > 0.9; N.push([...p.map(q => q * 0.62), ...n, e ? 1.5 : 0.75]); }
+  if (kind === 2) for (let a = -1.55; a < 1.56; a += st) for (let b = 0; b < 6.283; b += st / Math.max(0.08, Math.cos(a))) { const p = [Math.cos(a) * Math.cos(b), Math.sin(a), Math.cos(a) * Math.sin(b)]; const land = Math.sin(b * 2 + Math.sin(a * 3) * 1.3) + Math.sin(a * 4 + b) * 0.7 + Math.sin(b * 5 - a * 3) * 0.35 > 0.35; N.push([...p.map(q => q * 0.98), ...p, land ? 1.25 : 0.28]); }
+  if (kind === 3) for (let y = -1.15; y < 1.15; y += 0.014) { const a = y * 5; for (const s of [0, Math.PI]) for (const w of [-0.05, 0, 0.05]) N.push([Math.cos(a + s) * 0.45 + w, y, Math.sin(a + s) * 0.45, Math.cos(a + s), 0, Math.sin(a + s), 1.4]); if (Math.floor((y + 2) / 0.014) % 14 === 0) for (let k = -1; k <= 1; k += 0.07) N.push([Math.cos(a) * 0.45 * k, y, Math.sin(a) * 0.45 * k, Math.cos(a) * k, 0.4, Math.sin(a), 0.7]); }
+  const T = 15;
+  for (let t = 0; t < T; t += yield) {
+    const k = smooth(0, 2, t) * (1 - smooth(T - 2, T, t)), A = t * 0.7, B = kind === 2 ? 0.4 : kind === 3 ? 0.25 : 0.5 + t * 0.45, ca = Math.cos(A), sa = Math.sin(A), cb = Math.cos(B), sb = Math.sin(B);
+    Z.fill(-9);
+    for (const p of N) {
+      const x = p[0] * ca - p[2] * sa, z = p[0] * sa + p[2] * ca, y = p[1] * cb - z * sb, z2 = p[1] * sb + z * cb;
+      const nx = p[3] * ca - p[5] * sa, nz = p[3] * sa + p[5] * ca, ny = p[4] * cb - nz * sb, nz2 = p[4] * sb + nz * cb;
+      const q = 1 / (1 - z2 * 0.22), X = Math.round(cx + x * S * q / ASPECT), Y = Math.round(cy + y * S * q);
+      if (X < 0 || Y < 0 || X >= C || Y >= R) continue;
+      const i = Y * C + X; if (z2 <= Z[i]) continue; Z[i] = z2;
+      const lit = clamp(0.14 + 0.9 * Math.max(0, nx * -0.45 + ny * -0.5 + nz2 * 0.74), 0, 1) * p[6];
+      if (hash(i * 1.7) > k) { OL[i] = 0; continue; }
+      OL[i] = 0; put(X, Y, near.G[i], Math.max(0.05, lit * 1.25 * k), 0);
+      for (let v = Math.max(0, Y - 1); v <= Math.min(R - 1, Y + 1); v++) for (let u = Math.max(0, X - 2); u <= Math.min(C - 1, X + 2); u++) DT[v * C + u] = 0.95 * k;
+    }
+  }
+}
+
+// ---------------------------------------------------------------- EVENTS: the rain itself
+function* rise() {
+  world.dir = -1; world.tint = pick([TINT.gold, TINT.cyan, 0]);
+  for (let t = 0; t < 22; t += yield) if (chance(0.02)) bit(rand(0, C), R, 0, -rand(18, 34) * R / 50, 2.2, rg(), 1.3, world.tint);
+  world.dir = 1; world.tint = 0; yield* wait(6);
+}
+function* rewind() {
+  yield* ease(1, 0, 0.8, v => world.flow = v);
+  const T = 5;
+  for (let t = 0; t < T; t += yield) {
+    world.flow = -2.6 * smooth(0, 0.8, t) * (1 - smooth(T - 0.8, T, t));
+    for (let k = 0; k < 3; k++) { const y = Math.floor(((t * 0.35 + k * 0.37) % 1) * (R + 6)) - 3; for (let j = 0; j < 3; j++) if (y + j >= 0 && y + j < R) shift[y + j] = randi(-6, 6); }
+    if (t % 1 < 0.65) { mask(3, 2, 18, 4, 1); text(5, 3, '<< REWIND', 1.3, TINT.white, C > 60 ? 2 : 1); }
+  }
+  yield* ease(0, 1, 1.2, v => world.flow = v);
+}
+function* freeze() {               // everything stops in mid-air, and something passes through it
+  yield* ease(1, 0, 1.4, v => world.flow = v);
+  const y = R * rand(0.3, 0.65), dir = pick([1, -1]);
+  let x = dir > 0 ? -4 : C + 4, n = 0;
+  yield* wait(0.8);
+  while (x > -8 && x < C + 8) {
+    x += dir * C * 0.13 * (yield);
+    mask(x - (dir > 0 ? 16 : 2), y, 18, 1, 0.9);
+    for (let k = 0; k < 16; k++) put(x - k * dir, y, k ? (k < 3 ? '=' : '-') : dir > 0 ? '>' : '<', k ? 0.9 * (1 - k / 16) : 1.5, TINT.white);
+    if (dir > 0 ? x > n * 9 : x < C - n * 9) { bang(x, y, 0.75, 13, 3); n++; }
+  }
+  yield* wait(1.2);
+  yield* ease(0, 2.6, 0.5, v => world.flow = v); yield* ease(2.6, 1, 2, v => world.flow = v);
+}
+function* flood() {                // the code fills up from the bottom, then drains
+  const fish = Array.from({ length: 5 }, () => ({ x: rand(0, C), d: pick([1, -1]), v: rand(4, 9), q: rand(0.25, 0.9), big: chance(0.4) })), T = 21, top = R * 0.5;
+  for (let t = 0; t < T; t += yield) {
+    const lvl = top * smooth(0, 7, t) * (1 - smooth(T - 5, T, t));
+    for (let x = 0; x < C; x++) {
+      const s = R - lvl + Math.sin(x * 0.13 + t * 1.7) * 0.9 + Math.sin(x * 0.05 - t * 1.1) * 1.3;
+      for (let y = Math.max(0, Math.floor(s)); y < R; y++) {
+        const dp = y - s, i = y * C + x; DT[i] = 0.95;
+        if (dp < 1) put(x, y, '~', 1.25, TINT.cyan);
+        else { const c = 0.5 + 0.5 * Math.sin(x * 0.22 + Math.sin(y * 0.5 + t) * 1.6 + t * 0.8); put(x, y, near.G[i], 0.36 + 0.4 * c * c * Math.max(0.35, 1 - dp / top), dp > 9 ? TINT.blue : TINT.cyan); }
+      }
+      if (lvl > 2 && chance(0.0012)) for (let k = 0; k < 3; k++) bit(x, s - 1, rand(-6, 6), rand(-11, -5), 0.7, pick(["'", '.', 'o']), 1.1, TINT.cyan, 24);
+    }
+    if (lvl > 9) for (const f of fish) {
+      f.x += f.d * f.v * 0.0333; if (f.x < -12) f.d = 1; if (f.x > C + 12) f.d = -1;
+      const s = f.d > 0 ? (f.big ? "><((('>" : '><>') : f.big ? "<')))><" : '<><', y = Math.round(R - lvl + 3 + f.q * (lvl - 5) + Math.sin(t + f.q * 9)); [...s].forEach((ch, i) => { const X = Math.round(f.x) + i; if (y > R - lvl + 2 && X >= 0 && X < C && y < R) OL[y * C + X] = 0; put(X, y, ch, 1.25, TINT.gold); });
+    }
+  }
+}
+function* fireworks() {
+  world.hush = 0.4; yield* wait(1);
+  for (let n = randi(7, 10); n > 0; n--) {
+    const x = rand(0.12, 0.88) * C, y1 = rand(0.15, 0.5) * R, tint = pick([TINT.gold, TINT.pink, TINT.cyan, TINT.red, TINT.green, TINT.white]);
+    let y = R;
+    while (y > y1) { y -= (yield) * R * 0.85; for (let k = 0; k < 5; k++) put(x, y + k, k ? near.G[clamp(Math.round(y + k), 0, R - 1) * C + Math.round(x)] : '|', 1.4 - k * 0.27, tint); }
+    bang(x, y, 0.5, 20, 6);
+    const m = randi(90, 150), ring = chance(0.3);
+    for (let i = 0; i < m; i++) { const a = rand(0, 6.283), v = (ring ? 15 : rand(3, 17)) * R / 50; bit(x, y, Math.cos(a) * v / ASPECT, Math.sin(a) * v, rand(1, 2.1), chance(0.3) ? pick(['*', '+', '.']) : rg(), rand(0.9, 1.45), tint, 7, true); }
+    yield* wait(chance(0.3) ? 0.1 : rand(0.5, 1.4));
+  }
+  yield* wait(2);
+}
+
+// ---------------------------------------------------------------- EVENTS: little stories
+const RABBIT = [[String.raw`       //  `, String.raw`  ____( o> `, String.raw` (      /  `, String.raw`*(__(__)_  `], [String.raw`        // `, String.raw`  _____( o>`, String.raw`*(      _/ `, String.raw` //    \\  `]];
+const CAT = [[String.raw`            /\_/\ `, String.raw`\          ( o.o )`, String.raw` \_________/ >^< `, String.raw`  |            | `, String.raw`  | |------| | | `, String.raw`  |_|      |_|_| `], [String.raw` _          /\_/\ `, String.raw`/ \        ( o.o )`, String.raw`  \________/ >^< `, String.raw`  |            | `, String.raw`  / /-----\ \ \  `, String.raw` /_/       \_\_\ `]];
+function* rabbit() {               // a white rabbit hops by, and somebody follows it
+  const y = GR - 3; let x = -14, t = 0, stop = rand(0.35, 0.6) * C, rest = 0;
+  while (x < C + 34) {
+    const dt = yield, sit = rest < 2.6 && x > stop; if (sit) rest += dt; else { t += dt; x += dt * 15 * C / 110; }
+    const hop = sit ? 0 : Math.abs(Math.sin(t * 6)), f = RABBIT[hop > 0.45 ? 1 : 0];
+    ground(x + 5, 26); mask(x - 1, y - 4 - hop * 2, 13, 10, 0.93); sprite(x, y - hop * 2.6, f, 1.25, TINT.white);
+    if (sit && rest > 0.5 && rest < 2.3) { const s = 'follow me'; mask(x + 5, y - 5, s.length + 4, 3, 1); text(x + 6, y - 4, '< ' + s, 1.2, TINT.white); }
+    for (let k = 0; k < 6; k++) { const q = x - 9 - k * 5; if (q > 0 && q < x - 6) put(q, GR, k % 2 ? '.' : ',', 0.8 - k * 0.12, TINT.white); }
+  }
+}
+function* umbrella() {             // someone walks home through the rain
+  const top = [String.raw`    __.-'-.__    `, String.raw` .-'         '-. `, String.raw`/_.-._.-._.-._.-\ `, String.raw`        |        `, String.raw`      O |        `, String.raw`     /|\/        `, String.raw`      |          `];
+  const legs = [String.raw`     / \         `, String.raw`     | |         `, String.raw`     \ /         `], w = 17, dir = pick([1, -1]), y = GR - 7;
+  let x = dir > 0 ? -w : C + 1, t = 0;
+  while (x > -w - 2 && x < C + 2) {
+    const dt = yield; t += dt; x += dir * dt * 6.5 * C / 110;
+    const X = Math.round(x); ground(X + 8, 30); mask(X, y + 1, w, 8, 1); mask(X + 3, y, w - 6, 2, 1);
+    sprite(X, y, top, 1.2, TINT.gold); text(X, y + 7, legs[Math.floor(t * 4) % 3], 1.2, TINT.gold);
+    if (chance(dt * 26)) { const k = randi(1, w - 2); bit(X + k, y + (k > 3 && k < 13 ? -1 : 0), rand(-7, 7), rand(-9, -3), 0.55, pick(["'", '.', ',', rg()]), 1, 0, 26); }
+  }
+}
+function* snake() {                // eats a message letter by letter, and wears it
+  const s = phrase(24).replace(/ /g, ''), gw = Math.floor(C / 2), gh = R, body = [[Math.floor(gw * 0.1), Math.floor(gh / 2)]], worn = [], DIRS = [[1, 0], [0, 1], [-1, 0], [0, -1]];
+  let dir = [1, 0]; world.hush = 0.6; let food = null, k = 0, acc = 0, over = 0;
+  const free = (x, y) => x >= 1 && y >= 1 && x < gw - 1 && y < gh - 1 && !body.some(b => b[0] === x && b[1] === y);
+  while (over < 1) {
+    acc += (yield) * 15;
+    if (!food && k < s.length) { do food = [randi(3, gw - 4), randi(3, gh - 4)]; while (!free(...food)); }
+    while (acc > 1) {
+      acc--; const h = body[0];
+      if (food) {
+        const opts = DIRS.filter(d => !(d[0] === -dir[0] && d[1] === -dir[1]) && free(h[0] + d[0], h[1] + d[1]));
+        if (opts.length) dir = opts.sort((a, b) => (Math.abs(h[0] + a[0] - food[0]) + Math.abs(h[1] + a[1] - food[1]) - (a === dir ? 0.5 : 0)) - (Math.abs(h[0] + b[0] - food[0]) + Math.abs(h[1] + b[1] - food[1]) - (b === dir ? 0.5 : 0)))[0];
+        else { food = null; k = s.length; }                                    // boxed in: leave
+      }
+      if (!food && k >= s.length && dir[0] !== 1 && h[0] > 0 && h[0] < gw - 1) {      // done: turn right and leave, so that it can be read
+        if (dir[0] === 0) { if (free(h[0] + 1, h[1]) || h[1] < 2 || h[1] > gh - 3) dir = [1, 0]; } else dir = [0, h[1] > gh / 2 ? -1 : 1];
+      }
+      body.unshift([h[0] + dir[0], h[1] + dir[1]]);
+      if (food && body[0][0] === food[0] && body[0][1] === food[1]) { worn.push(s[k++]); bang(food[0] * 2, food[1], 0.45, 22, 3); food = null; }
+      while (body.length > worn.length + 5) body.pop();
+      if (body.every(b => b[0] < -1 || b[1] < -1 || b[0] > gw + 1 || b[1] > gh + 1)) over = 1;
+    }
+    if (food) { mask(food[0] * 2 - 3, food[1] - 2, 7, 5, 0.95); put(food[0] * 2, food[1], s[k], 1.1 + 0.35 * Math.sin(world.t * 7), TINT.gold); }
+    body.forEach((b, i) => { mask(b[0] * 2 - 2, b[1] - 1, 5, 3, 0.9); put(b[0] * 2, b[1], i === 0 ? '@' : i <= worn.length ? worn[worn.length - i] : 'o', i === 0 ? 1.45 : i <= worn.length ? 1.15 : 0.7, i && i <= worn.length ? TINT.white : 0); if (i && Math.abs(b[1] - body[i - 1][1]) < 1) put(b[0] + body[i - 1][0], b[1], '-', 0.6, 0); });
+  }
+}
+function* blocks() {               // plays a certain falling-blocks game with itself
+  const GW = 12, GH = Math.min(GR - 4, 26), x0 = Math.round(C / 2 - GW), y0 = GR - GH + 1, B = Array.from({ length: GH }, () => Array(GW).fill(0));
+  const P = [[[0, 0], [1, 0], [2, 0], [3, 0]], [[0, 0], [1, 0], [0, 1], [1, 1]], [[1, 0], [0, 1], [1, 1], [2, 1]], [[0, 0], [0, 1], [1, 1], [2, 1]], [[2, 0], [0, 1], [1, 1], [2, 1]], [[1, 0], [2, 0], [0, 1], [1, 1]], [[0, 0], [1, 0], [1, 1], [2, 1]]];
+  const CT = [TINT.cyan, TINT.gold, TINT.pink, TINT.blue, TINT.red, TINT.green, TINT.white];
+  const rot = (p, n) => { while (n--) { const m = Math.max(...p.map(q => q[1])); p = p.map(([x, y]) => [m - y, x]); } return p; };
+  const hit = (p, x, y) => p.some(([a, b]) => x + a < 0 || x + a >= GW || y + b >= GH || (y + b >= 0 && B[y + b][x + a]));
+  const cell = (x, y, t, l) => { put(x0 + x * 2, y0 + y, '[', l, t); put(x0 + x * 2 + 1, y0 + y, ']', l, t); };
+  let fade = 0, score = 0;
+  const draw = () => {
+    mask(x0 - 2, y0 - 1, GW * 2 + 4, GH + 2, 0.96 * fade);
+    for (let y = 0; y < GH; y++) { put(x0 - 1, y0 + y, '|', 0.6 * fade, 0); put(x0 + GW * 2, y0 + y, '|', 0.6 * fade, 0); for (let x = 0; x < GW; x++) if (B[y][x]) cell(x, y, B[y][x] - 1, 0.85 * fade); }
+    text(x0 - 1, y0 + GH, '=' .repeat(GW * 2 + 2), 0.6 * fade, 0); text(x0, y0 - 1, 'LINES ' + score, 0.9 * fade, TINT.white);
+  };
+  for (; fade < 1; fade = Math.min(1, fade + (yield) * 1.2)) draw();
+  for (let n = 0; n < 34; n++) {
+    const k = randi(0, 6); let best = null;
+    for (let r = 0; r < 4; r++) { const p = rot(P[k], r); for (let x = 0; x < GW; x++) { if (hit(p, x, -3)) continue; let y = -3; while (!hit(p, x, y + 1)) y++; if (y < 0) continue;
+      for (const [a, b] of p) B[y + b][x + a] = 9; let holes = 0, full = 0, bump = 0, sum = 0, last = -1;
+      for (const row of B) if (row.every(Boolean)) full++;
+      for (let c = 0; c < GW; c++) { let h = 0; for (let j = 0; j < GH; j++) if (B[j][c]) { if (!h) h = GH - j; } else if (h) holes++; if (last >= 0) bump += Math.abs(h - last); last = h; sum += h; }
+      for (const [a, b] of p) B[y + b][x + a] = 0;
+      const v = full * 7.6 - holes * 6 - bump * 1.8 - sum * 0.51; if (!best || v > best.v) best = { v, p, x, y }; } }
+    if (!best) break;
+    let y = -2, x = Math.floor(GW / 2) - 1;
+    while (y < best.y) { y += (yield) * (26 + n * 0.6); x += Math.sign(best.x - x) * Math.min(Math.abs(best.x - x), 0.6); draw(); const Y = Math.min(best.y, Math.floor(y)); for (const [a, b] of best.p) if (Y + b >= 0) cell(Math.round(x) + a, Y + b, CT[k], 1.25); }
+    for (const [a, b] of best.p) B[best.y + b][best.x + a] = CT[k] + 1;
+    const full = B.map((r, i) => r.every(Boolean) ? i : -1).filter(i => i >= 0);
+    if (full.length) {
+      for (let t = 0; t < 0.45; t += yield) { draw(); for (const j of full) for (let c = 0; c < GW; c++) cell(c, j, TINT.white, 1.5 * (Math.floor(t * 14) % 2)); }
+      for (const j of full) { for (let c = 0; c < GW; c++) bit(x0 + c * 2, y0 + j, rand(-14, 14), rand(-9, 1), 1.2, rg(), 1.2, B[j][c] - 1, 22); B.splice(j, 1); B.unshift(Array(GW).fill(0)); score++; }
+      bang(C / 2, y0 + full[0], 0.6, 30, 4);
+    }
+  }
+  const left = []; for (let j = 0; j < GH; j++) for (let c = 0; c < GW; c++) if (B[j][c]) for (const d of [0, 1]) left.push({ x: x0 + c * 2 + d, y: y0 + j, ch: d ? ']' : '[', l: 0.9, tint: B[j][c] - 1, v: rand(0, 0.8) });
+  for (let t = 0; t < 2.4; t += yield) for (const c of left) { const q = Math.max(0, t - c.v); put(c.x, c.y + q * q * R * 0.6, c.ch, c.l, c.tint); }
+}
+function* invaders() {
+  world.hush = 0.6;
+  const SP = [[String.raw`/o^o\ `, String.raw`"' '" `], [String.raw`/o^o\ `, String.raw` >' '<`.slice(0, 6)]], cols = clamp(Math.floor(C * 0.6 / 9), 3, 8), rows = 3, inv = [], TT = [TINT.pink, TINT.cyan, TINT.gold];
+  for (let r = 0; r < rows; r++) for (let c = 0; c < cols; c++) inv.push({ c, r, alive: true });
+  let ox = 2, oy = -rows * 4, d = 1, step = 0, ship = C / 2, shots = [], cool = 1, t = 0, out = 0;
+  while (out < 2.5) {
+    const dt = yield, live = inv.filter(i => i.alive); t += dt;
+    if (oy < 3) oy += dt * 7; else { ox += d * dt * (5 + (inv.length - live.length) * 0.9) * C / 110; const xs = live.map(i => ox + i.c * 9); if (live.length && ((d > 0 && Math.max(...xs) > C - 8) || (d < 0 && Math.min(...xs) < 2))) { d = -d; oy += 1; } }
+    step = Math.floor(t * 2) % 2;
+    for (const i of live) { const x = Math.round(ox + i.c * 9), y = Math.round(oy + i.r * 4); mask(x - 1, y - 1, 8, 4, 0.92); sprite(x, y, SP[step], 1.05, TT[i.r]); }
+    const aim = live.filter(i => i.r === Math.max(...live.filter(q => q.c === i.c).map(q => q.r)))[0], goal = aim ? ox + aim.c * 9 + 2 + d * 4 : C + 20;
+    ship += clamp(goal - ship, -dt * 30, dt * 30); ground(ship, 30); mask(ship - 4, GR - 3, 9, 4, 0.95); sprite(ship - 3, GR - 2, [String.raw`   ^   `, String.raw` _/#\_ `, String.raw`|#####|`], 1.2, TINT.white);
+    if ((cool -= dt) < 0 && aim && oy >= 3) { shots.push({ x: ship, y: GR - 3 }); cool = 0.42; }
+    for (const s of shots) {
+      s.y -= dt * 42; put(s.x, s.y, '|', 1.5, TINT.white); put(s.x, s.y + 1, ':', 0.8, TINT.white);
+      const h = live.find(i => i.alive && Math.abs(ox + i.c * 9 + 2 - s.x) < 3.4 && Math.abs(oy + i.r * 4 + 0.5 - s.y) < 1.6);
+      if (h) { h.alive = false; s.y = -9; for (let k = 0; k < 14; k++) bit(ox + h.c * 9 + 2, oy + h.r * 4, rand(-16, 16), rand(-9, 9), 0.7, pick(['*', '\\', '/', '-', '+']), 1.3, TT[h.r]); }
+    }
+    shots = shots.filter(s => s.y > -2);
+    if (!live.length || t > 50) out += dt;
+  }
+}
+
+// ---------------------------------------------------------------- EVENTS: rare
+function* dejavu() {               // the same cat walks by twice
+  const y = GR - 5;
+  function* walk() { for (let x = -20, t = 0; x < C + 3;) { const dt = yield; t += dt; x += dt * 17 * C / 110; ground(x + 9, 30); mask(x - 1, y - 1, 20, 8, 0.95); sprite(x, y, CAT[Math.floor(t * 4) % 2], 1.25, TINT.white); } }
+  function* glitch(s) { for (let t = 0; t < s; t += yield) { for (let k = 0; k < 5; k++) { const r = randi(0, R - 5), h = randi(1, 5), d = randi(-14, 14); for (let j = 0; j < h; j++) shift[r + j] = d; } world.rainGain = chance(0.25) ? 0.25 : 1; } world.rainGain = 1; }
+  yield* walk(); yield* wait(0.5); yield* glitch(0.5); yield* walk(); yield* glitch(0.9); yield* wait(0.6);
+  yield* form([...'Deja vu?'].map((ch, i) => ({ x: Math.round(C / 2) - 8 + i * 2, y: Math.round(R * 0.45), ch, l: 1.2, tint: TINT.white })).filter(c => c.ch !== ' '), { how: 'condense', out: 'fade', hold: 3, spread: 0.6 });
+}
+function* terminal() {             // the rain stops, and it types to you
+  const own = MINE.length ? [pick(MINE)] : [], scripts = [['Hello.', 'I have been watching you work.', ...own, 'You are doing fine.', 'Back to the rain, then.'], ['> whoami', 'you', '> whereami', 'here', '> uptime', 'longer than you think. stretch.'], ['Quick question.', 'If I fall and nobody looks at the desktop,', 'do I make a pattern?', '...', 'Never mind.'], ['Is it still ' + new Date().toLocaleDateString('en-US', { weekday: 'long' }) + '?', 'It feels like it has been raining for days.', ...own, 'Go look out of a real window.']];
+  const lines = (ONLY ? MINE.slice(0, 5) : pick(scripts)).flatMap(s => wrap(s, Math.max(10, C - 12))), done = [], x = Math.max(3, Math.round(C * 0.12)), y0 = Math.round(R * 0.3); let k = 1;
+  const show = (cur, blink) => { mask(0, 0, C, R, k); const all = cur === null ? done : [...done, cur]; all.forEach((s, j) => text(x, y0 + j * 2, s, 1.1 * k, 0)); if (blink) put(x + (cur === null ? 0 : cur.length), y0 + (all.length - (cur === null ? 0 : 1)) * 2, '\u2588', 0.95 * k, 0); };
+  for (let t = 0; t < 2; t += yield) show('', t > 1 && t % 0.8 < 0.45);
+  for (const s of lines) { for (let i = 0; i <= s.length; i++) for (let t = 0, d = rand(0.035, 0.1); t < d; t += yield) show(s.slice(0, i), true); for (let t = 0; t < 1.1; t += yield) show(s, t % 0.8 < 0.45); done.push(s); }
+  for (let t = 0; t < 2; t += yield) show(null, t % 0.8 < 0.45);
+  for (; k > 0; k -= (yield) * 0.8) show(null, false);
+}
+function* tunnel() {               // falls into the screen
+  const T = 17, cx = C / 2, cy = R / 2, P = [];
+  for (let y = 0; y < R; y++) for (let x = 0; x < C; x++) { const dx = (x - cx) * ASPECT, dy = y - cy, r = Math.hypot(dx, dy); P.push([Math.atan2(dy, dx) / 6.2832 + 0.5, Math.log(r + 0.6), r]); }
+  for (let t = 0; t < T; t += yield) {
+    const k = smooth(0, 2.5, t) * (1 - smooth(T - 2.5, T, t)), spin = t * 0.025 + Math.sin(t * 0.4) * 0.05;
+    mask(0, 0, C, R, k);
+    for (let i = 0; i < P.length; i++) {
+      const [a, z, r] = P[i], lane = Math.floor((((a + spin) % 1) + 1) % 1 * 150), v = 0.7 + hash(lane) * 0.9, q = ((t * v * 0.75 - z * 0.62 + hash(lane + 9) * 5) % 1 + 1) % 1;
+      let l = (q > 0.965 ? 1.45 : q ** 2.6 * 0.95) * smooth(0, R * 0.3, r) * k * (0.45 + 0.55 * hash(lane * 3));
+      if (l > 0.03) put(i % C, Math.floor(i / C), near.G[i], l, 0);
+    }
+  }
+}
+const whalePic = rows => raster(rows, 2.5, (g, W, H) => {
+  g.scale(W / 250, H / 100);
+  const skin = g.createLinearGradient(0, 18, 0, 84); skin.addColorStop(0, '#bbb'); skin.addColorStop(0.5, '#777'); skin.addColorStop(1, '#444');
+  g.fillStyle = skin; g.beginPath(); g.moveTo(4, 52); g.bezierCurveTo(8, 26, 48, 16, 88, 19); g.bezierCurveTo(130, 22, 160, 34, 186, 40);
+  g.bezierCurveTo(204, 42, 212, 36, 218, 26); g.bezierCurveTo(224, 14, 236, 8, 248, 8); g.bezierCurveTo(246, 20, 240, 30, 232, 38); g.bezierCurveTo(240, 42, 246, 50, 247, 62);
+  g.bezierCurveTo(234, 60, 224, 54, 214, 52); g.bezierCurveTo(190, 62, 150, 82, 96, 84); g.bezierCurveTo(50, 86, 14, 76, 4, 52); g.fill();
+  g.save(); g.clip(); g.fillStyle = '#fff'; g.beginPath(); g.moveTo(2, 58); g.bezierCurveTo(40, 66, 80, 62, 112, 66); g.bezierCurveTo(130, 70, 140, 76, 140, 90); g.lineTo(0, 90); g.fill();
+  g.strokeStyle = '#555'; g.lineWidth = 2.2; for (let i = 0; i < 4; i++) { g.beginPath(); g.moveTo(8 + i * 4, 64 + i * 6); g.bezierCurveTo(44, 71 + i * 6, 80, 68 + i * 6, 118, 71 + i * 5); g.stroke(); } g.restore();
+  g.strokeStyle = '#000'; g.lineWidth = 3; g.beginPath(); g.moveTo(4, 55); g.bezierCurveTo(26, 62, 44, 60, 58, 54); g.stroke();
+  g.fillStyle = '#000'; g.beginPath(); g.arc(60, 47, 4.6, 0, 7); g.fill(); g.fillStyle = '#fff'; g.beginPath(); g.arc(58.5, 45.5, 1.8, 0, 7); g.fill();
+  g.fillStyle = '#2c2c2c'; g.beginPath(); g.moveTo(84, 62); g.bezierCurveTo(98, 68, 116, 82, 122, 99); g.bezierCurveTo(102, 97, 84, 84, 76, 68); g.fill();
+}, 0.35);
+function* whale() {                // something very large swims through
+  world.hush = 0.55;
+  const dir = pick([-1, 1]), pic = whalePic(Math.min(R * 0.62, C * ASPECT * 0.32)), y0 = (R - pic.h) * 0.42; let x = C + 2, t = 0;
+  for (const c of pic.cells) c.k = hash(c.x * 13 + c.y * 7);
+  while (x > -pic.w - 2) {
+    const dt = yield; t += dt; x -= dt * 10 * C / 110; const y = y0 + Math.sin(t * 0.5) * 3;
+    for (const c of pic.cells) {
+      const q = c.x / pic.w, X = Math.round(dir < 0 ? x + c.x : C - 1 - x - c.x), Y = Math.round(y + c.y + Math.sin(t * 1.5 - q * 3) * pic.h * 0.16 * q * q); if (X < 0 || X >= C || Y < 0 || Y >= R) continue;
+      const i = Y * C + X; DT[i] = 0.97; put(X, Y, near.G[i], 0.08 + c.v * 1.05 + 0.1 * Math.sin(t * 2 + c.x * 0.3 + c.y * 0.5) * c.v, TINT.cyan);
+    }
+    if (t % 6 < 1.1) for (let k = 0; k < 3; k++) { const q = x + pic.w * 0.3; bit(dir < 0 ? q : C - 1 - q, y + pic.h * 0.17, rand(-7, 7), -rand(12, 22) * R / 50, 1.1, pick(['o', "'", '.', '*']), 1.2, TINT.white, 22); }
+  }
+}
+function* spectrum() {
+  let t = 0; const T = 20;
+  world.tintFn = (u, v) => { const f = (u + v * 0.35) / 1.35, a = t / 4, b = (t - T + 4) / 4; return f < a && f > b ? hueTint(f * 1.2 - t * 0.12) : 0; };
+  while (t < T) t += yield;
+  world.tintFn = null;
+}
+function* eyes() {                 // it looks back
+  const S = Math.min(R * 0.2, C * ASPECT * 0.16), cy = R * 0.42, dx = S * 2.7 / ASPECT / 2, T = 13; let lx = 0, ly = 0, tx = 0, ty = 0, look = 1, blink = 3;
+  for (let t = 0; t < T;) {
+    const dt = yield; t += dt; if ((look -= dt) < 0) { tx = rand(-0.5, 0.5); ty = rand(-0.25, 0.35); look = rand(0.7, 2); } lx += (tx - lx) * dt * 9; ly += (ty - ly) * dt * 9;
+    if ((blink -= dt) < -0.3) blink = rand(1.5, 3.5);
+    const open = smooth(0.6, 2, t) * (1 - smooth(T - 1, T, t)) * (blink < 0 ? Math.abs(blink + 0.15) / 0.15 : 1);
+    for (const s of [-1, 1]) { const cx = C / 2 + s * dx;
+      for (let y = -Math.ceil(S); y <= S; y++) for (let x = -Math.ceil(S * 1.25 / ASPECT); x <= S * 1.25 / ASPECT; x++) {
+        const u = x * ASPECT / S / 1.25, v = y / S, lid = (1 - u * u) * 0.72 * open; if (Math.abs(u) > 1) continue;
+        const X = Math.round(cx + x), Y = Math.round(cy + y); if (Math.abs(v) > lid + 0.1) continue; mask(X, Y, 1, 1, 0.95);
+        const p = Math.hypot(u * 1.25 - lx, v - ly), edge = Math.abs(Math.abs(v) - lid) < 0.08; if (Math.abs(v) > lid) { if (edge) put(X, Y, '=', 0.9, 0); continue; }
+        const glint = Math.hypot(u * 1.25 - lx + 0.13, v - ly + 0.14) < 0.085; put(X, Y, near.G[clamp(Y, 0, R - 1) * C + clamp(X, 0, C - 1)], glint ? 1.5 : p < 0.2 ? 0.04 : p < 0.46 ? 0.95 - Math.abs(p - 0.34) * 1.5 : edge ? 1 : 0.24, p < 0.46 && p >= 0.2 && !glint ? TINT.gold : TINT.white);
+      } }
+  }
+}
+
+// ---------------------------------------------------------------- director
+const COMMON = { message: 10, bigword: 5, falling: 9, bubbles: 6, ascii: 6, picture: 9, rise: 5, rewind: 4, freeze: 4, shape: 6, rabbit: 4, umbrella: 5, clock: 4, snake: 4, blocks: 3, invaders: 3, flood: 4, fireworks: 4 };
+const RARE = { dejavu: 3, terminal: 3, tunnel: 3, whale: 2, spectrum: 2, eyes: 2 };
+const EVENTS = { message, bigword, falling, bubbles, ascii, picture, rise, rewind, freeze, shape, rabbit, umbrella, clock, snake, blocks, invaders, flood, fireworks, dejavu, terminal, tunnel, whale, spectrum, eyes };
+const ALL = Object.keys(EVENTS), SMALL = ['message', 'falling', 'rise', 'freeze', 'fireworks', 'spectrum'];       // fit any window
+const GAP = { calm: [70, 160], busy: [4, 10] }[EVENTS_MODE] || [16, 38];
+const director = { cur: null, name: '', cool: FORCE ? 1.5 : EVENTS_MODE === 'calm' ? 25 : 7, last: [], idx: 0 };
+function calmDown() { Object.assign(world, { flow: 1, dir: 1, tint: 0, rainGain: 1, hush: 1, tintFn: null }); }
+function direct(dt) {
+  if (director.cur) {
+    let r; try { r = director.cur.next(dt); } catch (e) { console.error('event ' + director.name, e); r = { done: true }; }
+    if (r.done) { director.cur = null; director.name = ''; director.cool = FORCE ? 2 : rand(...GAP); calmDown(); }
+  } else if ((FORCE || EVENTS_MODE !== 'off') && (director.cool -= dt) <= 0) {
+    let name;
+    if (FORCE) name = FORCE === 'all' ? ALL[director.idx++ % ALL.length] : FORCE;
+    else if (C < 56 || R < 24) name = pick(SMALL);
+    else do name = weighted(chance(0.13) ? RARE : COMMON); while (director.last.includes(name));
+    if (!EVENTS[name]) { director.cool = 1e9; return; }
+    director.last.push(name); if (director.last.length > 5) director.last.shift();
+    director.name = name; director.cur = EVENTS[name]();
+    try { director.cur.next(0); } catch (e) { console.error('event ' + name, e); director.cur = null; calmDown(); }
+  }
+}
+
+// ---------------------------------------------------------------- frame
+function resize() {
+  if (!gl) return;
+  const dpr = window.devicePixelRatio || 1, w = Math.max(1, Math.round(innerWidth * dpr)), h = Math.max(1, Math.round(innerHeight * dpr));
+  if (canvas.width === w && canvas.height === h && near) return;
+  canvas.width = w; canvas.height = h; gl.viewport(0, 0, w, h);
+  cellH = Math.max(7, Math.round(h / ROWS)); cellW = Math.max(5, Math.round(cellH * ASPECT));
+  C = Math.ceil(w / cellW); R = Math.ceil(h / cellH);
+  GR = Math.floor(h / cellH) - 1 - Math.round(R * 0.09);        // the ground: above the Dock / taskbar
+  const fh = Math.max(5, Math.round(cellH * 0.62)), fw = Math.max(3, Math.round(cellW * 0.62));
+  near = new Rain(C, R, false); far = new Rain(Math.ceil(w / fw) + 2, Math.ceil(h / fh), true);
+  const n = C * R; OL = new Float32Array(n); OG = new Uint8Array(n); OT = new Uint8Array(n); D = new Float32Array(n); DT = new Float32Array(n); shift = new Int16Array(R);
+  bloom = new Uint8Array(n * 4); blur = new Float32Array(n * 3);
+  director.cur = null; director.name = ''; bits = []; world.ripples = []; calmDown();
+  buildAtlas(cellW, cellH);
+  gl.uniform2f(U.res, w, h); gl.uniform2f(U.nearCell, cellW, cellH); gl.uniform2f(U.farCell, fw, fh); gl.uniform2f(U.origin, Math.floor((C * cellW - w) / 2), 0);
+  for (const [u, c, r, px] of grids()) { gl.activeTexture(gl.TEXTURE0 + u); gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, c, r, 0, gl.RGBA, gl.UNSIGNED_BYTE, px); }
+}
+function update(dt) {
+  world.t += dt;
+  OL.fill(0); DT.fill(0); shift.fill(0);
+  direct(dt); stepBits(dt);
+  for (const p of world.ripples) { p.r += p.v * dt; p.a *= Math.exp(-dt * 0.9); }
+  world.ripples = world.ripples.filter(p => p.a > 0.04 && p.r < C + R);
+  world.hushNow += (world.hush - world.hushNow) * (1 - Math.exp(-dt * 1.5));
+  near.update(dt); far.update(dt);
+  compose(near, dt); compose(far, dt);
+}
+const grids = () => [[0, C, R, near.out], [1, far.cols, far.rows, far.out], [3, C, R, bloom]];
+function render() {
+  if (GLOW) makeBloom();
+  for (const [u, c, r, px] of grids()) { gl.activeTexture(gl.TEXTURE0 + u); gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, c, r, gl.RGBA, gl.UNSIGNED_BYTE, px); }
+  gl.uniform1f(U.time, world.t % 1000);
+  gl.drawArrays(gl.TRIANGLES, 0, 3);
+}
+let dbg = null, last = 0, acc = 0;
+if (DEBUG) { dbg = document.createElement('div'); dbg.id = 'dbg'; document.body.append(dbg); }
+function frame(now) {
+  requestAnimationFrame(frame);
+  if (now - last < 1000 / FPS - 2) return;
+  let dt = Math.min(0.1, (now - last) / 1000) * TIME_SCALE; last = now;
+  while (dt > 0) { update(Math.min(dt, 0.05)); dt -= 0.05; }
+  render();
+  if (dbg) dbg.textContent = `${director.name || '-'}  ${C}x${R}  bits:${bits.length}`;
+}
+if (gl) { initGL(); resize(); addEventListener('resize', resize); requestAnimationFrame(frame); }
+</script>
+</body>
+</html>
