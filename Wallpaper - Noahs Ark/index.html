@@ -1,0 +1,1040 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Pixel Noah's Ark Wallpaper</title>
+<script type="application/json" id="wallpaper-settings">
+{
+ "about": "Settings panel for the Backgrounds app. Each param is one #key=value option of this page.",
+ "name": "Noah's Ark",
+ "description": "A cutaway ark full of pairs of animals, with Noah and his family, storms, rainbows and a helpful dove.",
+ "mouse": "Animals look at the pointer, and a click drops them a treat.",
+ "params": [
+  {"key": "pixels", "label": "Pixel size", "type": "range", "min": 180, "max": 420, "step": 10, "default": 240, "help": "Rows of big pixels on screen. Smaller = chunkier, bigger ark."},
+  {"key": "weather", "label": "Weather", "type": "select", "default": "", "options": [["", "Changes by itself"], ["clear", "Clear"], ["cloudy", "Cloudy"], ["rain", "Rain"], ["storm", "Storm"], ["snow", "Snow"]]},
+  {"key": "day", "label": "Day of the voyage", "type": "range", "min": 0, "max": 40, "step": 1, "default": 0, "help": "The sign on the roof counts your real days aboard, 1 to 40. Leave at 0 for that."},
+  {"key": "time", "label": "Pretend time", "type": "time", "default": "", "help": "Leave empty to follow your real clock."},
+  {"key": "event", "label": "Repeat one event", "type": "select", "group": "testing", "default": "", "options": [["", "Off (normal)"], ["rollcall", "rollcall"], ["feed", "feed"], ["dolphins", "dolphins"], ["whales", "whales"], ["storm", "storm"], ["dove", "dove"], ["woodpecker", "woodpecker"], ["concert", "concert"], ["skunk", "skunk"], ["monkeys", "monkeys"], ["rabbits", "rabbits"], ["fishing", "fishing"], ["sneeze", "sneeze"], ["laundry", "laundry"], ["conga", "conga"], ["latecomers", "latecomers"], ["snow", "snow"], ["treetops", "treetops"], ["rainbow", "rainbow"], ["story", "story"], ["stars", "stars"], ["snore", "snore"], ["mice", "mice"], ["unicorns", "unicorns"], ["dinos", "dinos"], ["ararat", "ararat"], ["mixup", "mixup"], ["skywhale", "skywhale"], ["all", "all, one after another"]]},
+  {"key": "speed", "label": "Time speed", "type": "range", "min": 0.25, "max": 10, "step": 0.25, "default": 1, "group": "testing", "help": "Runs time faster (for testing)."},
+  {"key": "debug", "label": "Debug overlay", "type": "toggle", "default": false, "group": "testing"}
+ ]
+}
+</script>
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #3a7ab8; }
+  canvas { width: 100vw; height: 100vh; display: block; image-rendering: pixelated; }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<script>
+/* =====================================================================
+   PIXEL NOAH'S ARK — two of everything, all in one boat
+   The ark is cut open like a doll's house: every cabin has its own look and its own pair
+   (who comes aboard changes each time). Noah keeps the list, his wife keeps the peace and
+   their son keeps mending things. Everyone walks, climbs the ladder, eats, naps and sleeps
+   at night; the lanterns are lit after dark. Day and night follow your clock.
+   Options (add to the end of the address, combine with &):
+     #pixels=240        vertical resolution in big pixels
+     #weather=rain      clear cloudy rain storm snow (default: changes by itself)
+     #day=40            day of the voyage on the roof sign (default: counts your real days, 1 to 40)
+     #time=21:00        pretend local time
+     #event=conga       test mode: repeat one event (or "all")
+     #speed=3           run time faster (testing)
+     #debug             event name, time, weather
+     #mouse             react to the mouse in a browser (the app has its own switch)
+   Events: rollcall feed dolphins whales storm dove woodpecker concert skunk monkeys rabbits fishing
+           sneeze laundry conga latecomers snow treetops rainbow
+   Night:  story stars snore mice
+   Rare:   unicorns dinos ararat (landfall; likelier on day 40) mixup skywhale (night)
+   ===================================================================== */
+const params = new URLSearchParams(location.hash.slice(1));
+const num = (k, d) => { const v = parseFloat(params.get(k)); return Number.isFinite(v) ? v : d; };
+const ROWS = Math.round(Math.min(600, Math.max(160, num('pixels', 240))));
+const FORCE = params.get('event');
+const TIME_SCALE = num('speed', 1);
+const DEBUG = params.has('debug');
+const TIME_FORCE = params.get('time');
+const DAY_FORCE = num('day', 0);
+const WEATHER = ['clear', 'cloudy', 'rain', 'storm', 'snow'].includes(params.get('weather')) ? params.get('weather') : '';
+const FPS = 30;
+
+const canvas = document.getElementById('c');
+const mainCtx = canvas.getContext('2d');
+let ctx = mainCtx;
+let W, H;
+
+// ---------------------------------------------------------------- utils
+const rand = (a, b) => a + Math.random() * (b - a);
+const randi = (a, b) => Math.floor(rand(a, b + 1));
+const pick = arr => arr[Math.floor(Math.random() * arr.length)];
+const chance = p => Math.random() < p;
+const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
+const lerp = (a, b, t) => a + (b - a) * t;
+const smooth = (a, b, x) => { const t = clamp((x - a) / (b - a), 0, 1); return t * t * (3 - 2 * t); };
+const TAU = Math.PI * 2;
+function weighted(obj) {
+  const e = Object.entries(obj).filter(([, w]) => w > 0);
+  if (!e.length) return null;
+  let r = Math.random() * e.reduce((a, [, w]) => a + w, 0);
+  for (const [k, w] of e) if ((r -= w) < 0) return k;
+  return e[0][0];
+}
+const BAYER = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5].map(v => (v + 0.5) / 16);
+const bayer = (x, y) => BAYER[((y & 3) * 4) + (x & 3)];
+const hexRgb = h => [1, 3, 5].map(i => parseInt(h.slice(i, i + 2), 16));
+const rgbStr = c => `rgb(${c.map(v => Math.round(clamp(v, 0, 255))).join(',')})`;
+const mixRgb = (a, b, t) => a.map((v, i) => v + (b[i] - v) * t);
+const mixHex = (a, b, t) => rgbStr(mixRgb(hexRgb(a), hexRgb(b), t));
+function px(x, y, c) { ctx.fillStyle = c; ctx.fillRect(Math.round(x), Math.round(y), 1, 1); }
+function rect(x, y, w, h, c) { ctx.fillStyle = c; ctx.fillRect(Math.round(x), Math.round(y), Math.round(w), Math.round(h)); }
+function disc(cx, cy, r, c) { if (c) ctx.fillStyle = c; cx = Math.round(cx); cy = Math.round(cy); for (let dy = -Math.floor(r); dy <= r; dy++) { const w = Math.floor(Math.sqrt(Math.max(0, r * r - dy * dy))); ctx.fillRect(cx - w, cy + dy, w * 2 + 1, 1); } }
+function ellipse(cx, cy, rx, ry, c) { ctx.fillStyle = c; for (let dy = -Math.ceil(ry); dy <= ry; dy++) { const k = 1 - (dy * dy) / (ry * ry); if (k < 0) continue; const w = Math.round(rx * Math.sqrt(k)); ctx.fillRect(Math.round(cx - w), Math.round(cy + dy), w * 2 + 1, 1); } }
+function line(x0, y0, x1, y1, c, w = 1) { const n = Math.ceil(Math.max(Math.abs(x1 - x0), Math.abs(y1 - y0))) || 1; ctx.fillStyle = c; for (let i = 0; i <= n; i++) ctx.fillRect(Math.round(lerp(x0, x1, i / n) - (w - 1) / 2), Math.round(lerp(y0, y1, i / n) - (w - 1) / 2), w, w); }
+const hash = n => { n = Math.sin(n * 127.1 + 311.7) * 43758.5453; return n - Math.floor(n); };
+const hash2 = (x, y) => hash(x * 57.3 + y * 131.7);
+function vnoise(x) { const i = Math.floor(x), f = x - i, u = f * f * (3 - 2 * f); return lerp(hash(i), hash(i + 1), u); }
+function mk(w, h) { const c = document.createElement('canvas'); c.width = Math.max(1, Math.ceil(w)); c.height = Math.max(1, Math.ceil(h)); return c; }
+function withCtx(c, fn) { const old = ctx; ctx = c.getContext('2d'); ctx.imageSmoothingEnabled = false; try { fn(); } finally { ctx = old; } }
+const FONT = {
+  A: '.X.X.XXXXX.XX.X', B: 'XX.X.XXX.X.XXX.', C: '.XXX..X..X...XX', D: 'XX.X.XX.XX.XXX.', E: 'XXXX..XX.X..XXX', F: 'XXXX..XX.X..X..',
+  G: '.XXX..X.XX.X.XX', H: 'X.XX.XXXXX.XX.X', I: 'XXX.X..X..X.XXX', J: '..X..X..XX.X.X.', K: 'X.XX.XXX.X.XX.X', L: 'X..X..X..X..XXX',
+  M: 'X.XXXXXXXX.XX.X', N: 'XX.X.XX.XX.XX.X', O: '.X.X.XX.XX.X.X.', P: 'XX.X.XXX.X..X..', Q: '.X.X.XX.XXX..XX', R: 'XX.X.XXX.X.XX.X',
+  S: '.XXX...X...XXX.', T: 'XXX.X..X..X..X.', U: 'X.XX.XX.XX.XXXX', V: 'X.XX.XX.XX.X.X.', W: 'X.XX.XXXXXXXX.X', X: 'X.XX.X.X.X.XX.X',
+  Y: 'X.XX.X.X..X..X.', Z: 'XXX..X.X.X..XXX', ' ': '...............', '!': '.X..X..X.....X.', '-': '......XXX......', '.': '.............X.',
+  0: 'XXXX.XX.XX.XXXX', 1: '.X.XX..X..X.XXX', 2: 'XX...X.X.X..XXX', 3: 'XX...X.X...XXX.', 4: 'X.XX.XXXX..X..X', 5: 'XXXX..XX...XXX.',
+  6: '.XXX..XXXX.XXXX', 7: 'XXX..X.X..X..X.', 8: 'XXXX.XXXXX.XXXX', 9: 'XXXX.XXXX..XXX.', ':': '....X.....X....', '?': 'XX...X.X.....X.', "'": '.X..X..........',
+};
+const textW = s => String(s).length * 4 - 1;
+function text(str, x, y, col = '#ffffff', shadow = null) {
+  str = String(str).toUpperCase();
+  const draw = (ox, oy, c) => { ctx.fillStyle = c; for (let i = 0; i < str.length; i++) { const g = FONT[str[i]] || FONT['?']; for (let k = 0; k < 15; k++) if (g[k] === 'X') ctx.fillRect(Math.round(x + ox + i * 4 + (k % 3)), Math.round(y + oy + Math.floor(k / 3)), 1, 1); } };
+  if (shadow) draw(1, 1, shadow);
+  draw(0, 0, col);
+}
+
+// ---------------------------------------------------------------- sprite builder
+const INK = '#22181a';
+class SB {
+  constructor(w, h) { this.w = w; this.h = h; this.g = new Array(w * h).fill(null); }
+  set(x, y, c) { x = Math.round(x); y = Math.round(y); if (x >= 0 && y >= 0 && x < this.w && y < this.h) this.g[y * this.w + x] = c; return this; }
+  get(x, y) { return x >= 0 && y >= 0 && x < this.w && y < this.h ? this.g[y * this.w + x] : null; }
+  ell(cx, cy, rx, ry, c, shade) {
+    for (let y = Math.floor(cy - ry - 1); y <= Math.ceil(cy + ry + 1); y++)
+      for (let x = Math.floor(cx - rx - 1); x <= Math.ceil(cx + rx + 1); x++) {
+        const dx = (x - cx) / (rx + 0.35), dy = (y - cy) / (ry + 0.35);
+        if (dx * dx + dy * dy > 1) continue;
+        this.set(x, y, shade && dx * 0.35 + dy * 0.95 > 0.5 ? shade : c);
+      }
+    return this;
+  }
+  rect(x, y, w, h, c) { for (let j = 0; j < h; j++) for (let i = 0; i < w; i++) this.set(x + i, y + j, c); return this; }
+  seg(x0, y0, x1, y1, r, c, shade) { const n = Math.ceil(Math.hypot(x1 - x0, y1 - y0) * 2) + 1; for (let i = 0; i <= n; i++) { const t = i / n; this.ell(lerp(x0, x1, t), lerp(y0, y1, t), r, r, c, shade); } return this; }
+  line(x0, y0, x1, y1, c) { const n = Math.ceil(Math.max(Math.abs(x1 - x0), Math.abs(y1 - y0))) || 1; for (let i = 0; i <= n; i++) this.set(lerp(x0, x1, i / n), lerp(y0, y1, i / n), c); return this; }
+  outline(c = INK) {
+    const add = [];
+    for (let y = 0; y < this.h; y++) for (let x = 0; x < this.w; x++) {
+      if (this.get(x, y)) continue;
+      if (this.get(x - 1, y) || this.get(x + 1, y) || this.get(x, y - 1) || this.get(x, y + 1)) add.push([x, y]);
+    }
+    for (const [x, y] of add) this.set(x, y, c);
+    return this;
+  }
+}
+function bake(b, ax, ay) {
+  const r = mk(b.w, b.h), l = mk(b.w, b.h), rc = r.getContext('2d'), lc = l.getContext('2d');
+  for (let y = 0; y < b.h; y++) for (let x = 0; x < b.w; x++) {
+    const c = b.g[y * b.w + x]; if (!c) continue;
+    rc.fillStyle = c; rc.fillRect(x, y, 1, 1); lc.fillStyle = c; lc.fillRect(b.w - 1 - x, y, 1, 1);
+  }
+  return { r, l, w: b.w, h: b.h, ax, ay };
+}
+function drawSpr(s, x, y, facing = 1, alpha = 1) {
+  const X = Math.round(x - (facing > 0 ? s.ax : s.w - 1 - s.ax)), Y = Math.round(y - s.ay);
+  if (alpha < 1) ctx.globalAlpha = Math.max(0, alpha);
+  ctx.drawImage(facing > 0 ? s.r : s.l, X, Y);
+  if (alpha < 1) ctx.globalAlpha = 1;
+}
+const ICONS = {};
+function icon(name, rows, col, edge = '#ffffff') {
+  const b = new SB(rows[0].length + 2, rows.length + 2);
+  rows.forEach((r, y) => [...r].forEach((ch, x) => { if (ch !== '.') b.set(x + 1, y + 1, ch === 'o' ? '#ffffff' : col); }));
+  ICONS[name] = bake(b.outline(edge), Math.floor(b.w / 2), b.h - 1);
+}
+icon('heart', ['.X.X.', 'XoXXX', 'XXXXX', '.XXX.', '..X..'], '#ff5a8a');
+icon('note', ['..XX', '..XX', '..X.', 'XXX.', 'XX..'], '#6a5aff');
+icon('bang', ['X', 'X', 'X', '.', 'X'], '#ff4a3a');
+icon('q', ['XXX', '..X', '.X.', '...', '.X.'], '#3a6aff');
+icon('sparkle', ['.X.', 'XoX', '.X.'], '#ffc83a');
+icon('dots', ['X.X.X'], '#6a6070');
+icon('sweat', ['.X', 'XX', 'XX'], '#5ab0ff');
+icon('anger', ['X.X', '...', 'X.X'], '#ff4a3a');
+icon('skull', ['XXX', 'oXo', 'XXX', 'X.X'], '#f4f0e8');
+icon('coin', ['.XX.', 'XoXX', 'XXXX', '.XX.'], '#ffd23a');
+
+icon('z', ['XXXXX', '...X.', '..X..', '.X...', 'XXXXX'], '#e4ebff', '#2c3460');
+icon('tick', ['....X', '...X.', 'X.X..', '.X...'], '#2f9a44');
+icon('leaf', ['..XX', '.XoX', 'XXX.', 'X...'], '#4aa84a');
+icon('drop', ['.X.', '.X.', 'XoX', 'XXX'], '#4aa8f0');
+FONT[','] = '..........X.X..'; FONT['+'] = '....X.XXX.X....'; FONT['#'] = 'X.XXXXX.XXXXX.X';
+const sprCache = new Map();
+function spr(key, fn) { let s = sprCache.get(key); if (!s) { s = fn(); sprCache.set(key, s); } return s; }
+
+// ---------------------------------------------------------------- the cast
+// Poses: stand, blink, eat, sleep, up (pleased), w0..w3 (walk cycle). All face right, anchored at the feet.
+const EYEW = '#ffffff', PINK = '#f49ab0';
+function bow(b, x, y) { b.set(x - 1, y - 1, '#ff6a9a'); b.set(x - 1, y, '#ff6a9a'); b.set(x, y, '#ffd0e0'); b.set(x + 1, y - 1, '#ff6a9a'); b.set(x + 1, y, '#ff6a9a'); }
+/* A four-legged animal. o: L body length, R body radius, leg length, lr leg radius, C/S colour and shade, B belly,
+   hx/hy where the head sits (from the chest / the back), hr head radius [x, y], sn snout [x, y, dx, dy], pre/mid/post extras. */
+function quad(o, pose, fem) {
+  const sleep = pose === 'sleep', wk = /^w\d$/.test(pose) ? +pose[1] : -1, eat = pose === 'eat', up = pose === 'up';
+  const pad = 9, w = Math.ceil(o.L + pad * 2 + (o.hx || 0) + (o.sn ? o.sn[0] * 2 : 0) + (o.w || 0)), fy = Math.ceil(o.leg + o.R * 2 + (o.top || 8)), b = new SB(w, fy + 2);
+  const cx = pad + o.L / 2, lie = sleep ? o.leg - 0.6 : 0, bob = wk === 1 || wk === 3 ? -0.6 : 0, by = fy - o.leg - o.R + 0.6 + lie + bob;
+  const C = o.C, S = o.S, far = o.F || S, leg = (x, ph, c, sh) => {
+    if (sleep) return;
+    const q = wk < 0 ? 0 : Math.sin((wk / 4 + ph) * TAU), lift = wk < 0 ? 0 : Math.max(0, Math.cos((wk / 4 + ph) * TAU)) * Math.min(2, o.leg * 0.35), dx = q * Math.min(2.4, o.leg * 0.45);
+    b.seg(x, by + o.R * 0.3, x + dx, fy - lift - (o.lr > 1.2 ? 0.8 : 0), o.lr, c, sh); if (o.hoof) for (let k = -Math.floor(o.lr); k <= o.lr; k++) b.set(x + dx + k, fy - lift, o.hoof);
+  };
+  const g = { b, cx, by, fy, sleep, eat, up, wk, pose, fem, w, L: o.L, R: o.R };
+  g.hx = cx + o.L / 2 + (o.hx ?? 2); g.hy = by - (o.hy ?? 3) + (eat ? o.dip ?? o.R + o.leg * 0.5 : 0) + (sleep ? o.sdip ?? o.R * 0.5 : 0) - (up ? 1 : 0);
+  if (o.pre) o.pre(g);
+  leg(cx - o.L * 0.3, 0.5, far, far); leg(cx + o.L * 0.36, 0, far, far);
+  b.ell(cx, by, o.L / 2 + 0.6, o.R, C, S);
+  if (o.B) b.ell(cx, by + o.R * 0.62, o.L * 0.34, o.R * 0.34, o.B);
+  if (o.mid) o.mid(g);
+  leg(cx - o.L * 0.4, 0, o.N || C, S); leg(cx + o.L * 0.26, 0.5, o.N || C, S);
+  if (o.nr) b.seg(cx + o.L * 0.36, by - o.R * 0.3, g.hx - 0.5, g.hy + 1, o.nr, C, S);
+  if (o.ears) o.ears(g, false);
+  b.ell(g.hx, g.hy, o.hr[0], o.hr[1], C, S);
+  if (o.sn) b.ell(g.hx + o.sn[2], g.hy + o.sn[3], o.sn[0], o.sn[1], o.snc || C, o.sns || S);
+  if (o.post) o.post(g);
+  const ex = g.hx + (o.ex ?? 1), ey = g.hy + (o.ey ?? -0.6);
+  if (sleep || pose === 'blink') { b.set(ex, ey + 0.4, INK); b.set(ex - 1, ey + 0.4, INK); }
+  else if (up) { b.set(ex, ey - 0.4, INK); b.set(ex - 1, ey + 0.6, INK); b.set(ex + 1, ey + 0.6, INK); }
+  else { b.set(ex, ey, INK); if (o.big) { b.set(ex, ey - 1, INK); b.set(ex + 1, ey - 1, EYEW); } }
+  if (o.last) o.last(g);
+  if (fem && o.bow !== false) bow(b, g.hx + (o.bx ?? -1), g.hy - o.hr[1] - (o.byy ?? 0));
+  return bake(b.outline(INK), Math.round(cx), fy);
+}
+const stripes = (g, c, n, x0, x1, len, lean = 1) => { const { b, by, R } = g; for (let i = 0; i < n; i++) { const x = lerp(x0, x1, n > 1 ? i / (n - 1) : 0); for (let k = 0; k < len; k++) { const X = x + k * 0.3 * lean, Y = by - R + 0.4 + k; if (b.get(Math.round(X), Math.round(Y))) b.set(X, Y, c); } } };
+const roundEars = (c, inn, dx = 1.6, r = 1.3) => g => { const { b, hx, hy } = g; b.ell(hx - dx - 0.6, hy - g.er, r, r, c); b.ell(hx + dx - 0.6, hy - g.er, r, r, c); b.set(hx - dx - 0.6, hy - g.er, inn); };
+const tailLine = (c, tip, len = 5, up = 0) => g => { const { b, cx, by, L, sleep } = g, x = cx - L / 2, y = by - 1; b.line(x, y, x - 2, y + (up ? -len * 0.5 : len * 0.5), c); b.line(x - 2, y + (up ? -len * 0.5 : len * 0.5), x - (up ? 3 : 2.4), y + (up ? -len : len), c); if (tip) b.ell(x - 2.4, y + (up ? -len : len), 0.9, 0.9, tip); };
+const ears = (c, inn, dx, dy, r = 1.2) => g => { g.b.ell(g.hx - dx - 0.5, g.hy - dy, r, r, c); g.b.ell(g.hx + dx - 0.5, g.hy - dy, r, r, c); if (inn) { g.b.set(g.hx - dx - 0.5, g.hy - dy, inn); g.b.set(g.hx + dx - 0.5, g.hy - dy, inn); } };
+const wool = (g, c, s) => { const { b, cx, by, L, R } = g; for (let a = 0; a < TAU; a += 0.7) b.ell(cx + Math.cos(a) * L * 0.42, by + Math.sin(a) * R * 0.6, 2.3, 2.2, Math.sin(a) > 0.5 ? s : c); b.ell(cx, by, L * 0.42, R * 0.7, c); for (let i = 0; i < 6; i++) b.set(cx + Math.cos(i * 2.4) * L * 0.3, by + Math.sin(i * 2.4) * R * 0.5, s); };
+
+const Q = {
+  elephant: { L: 19, R: 7, leg: 7, lr: 2.3, C: '#a2acbe', S: '#7e899e', F: '#6c768a', hx: 1.5, hy: 2.5, hr: [5.2, 5], ex: 2, ey: -1, w: 6, top: 8, dip: 2, sdip: 3, bx: -1, sound: 'TOOT',
+    pre: g => { g.b.line(g.cx - g.L / 2, g.by - 2, g.cx - g.L / 2 - 2.5, g.by + 4, '#7e899e'); g.b.set(g.cx - g.L / 2 - 2.5, g.by + 5, '#4a5266'); },
+    post: g => { const { b, hx, hy } = g; b.ell(hx - 4, hy + 0.5, 3.6, 4.6, '#8e99ae', '#6c768a'); b.ell(hx - 3.8, hy + 0.7, 2.2, 3.1, '#d8a0b0');
+      const p = g.up ? [[4, 1], [8, 0], [9.5, -5], [8, -8]] : g.eat ? [[4, 1], [7, 5], [6, 9], [3, 10]] : g.sleep ? [[4, 1], [7, 3], [9, 4], [11, 3.4]] : [[4, 1], [6.8, 4], [6.6, 8], [8, 10]];
+      for (let i = 0; i < 3; i++) b.seg(hx + p[i][0], hy + p[i][1], hx + p[i + 1][0], hy + p[i + 1][1], 1.7 - i * 0.35, '#a2acbe', '#7e899e');
+      if (!g.fem) { b.line(hx + 3.4, hy + 3, hx + 6, hy + 4.4, '#fff8e6'); } } },
+  hippo: { L: 18, R: 6, leg: 3.4, lr: 2.2, C: '#a58ba6', S: '#836a88', F: '#6f5874', B: '#c9a2ac', hx: 2, hy: 1.5, hr: [4.6, 4], sn: [4, 3.4, 3.6, 1.4], snc: '#b799b4', sns: '#93789a', ex: 0, ey: -2, top: 6, dip: 3, sdip: 3, bx: -2, sound: 'SPLOSH',
+    ears: g => { g.b.ell(g.hx - 2, g.hy - 4, 1, 1, '#836a88'); }, post: g => { g.b.set(g.hx + 6, g.hy - 0.6, '#5a4560'); g.b.set(g.hx + 4, g.hy - 0.8, '#5a4560'); if (g.up) { g.b.rect(g.hx + 3, g.hy + 3, 4, 2, '#d86a7a'); g.b.set(g.hx + 6, g.hy + 2.6, '#fff'); } } },
+  rhino: { L: 18, R: 6.2, leg: 4.6, lr: 2, C: '#b4b0a8', S: '#8e8a84', F: '#77736e', hx: 3, hy: 0.5, hr: [4.2, 3.4], sn: [2.8, 2.4, 3.4, 1.2], ex: 0.5, ey: -0.8, top: 8, dip: 4, sdip: 3, sound: 'SNORT', byy: 1,
+    ears: g => g.b.ell(g.hx - 2.4, g.hy - 3.6, 1, 1.4, '#8e8a84'), post: g => { const { b, hx, hy } = g; b.seg(hx + 5, hy - 0.5, hx + 7, hy - 5.5, 0.9, '#f4ecd8'); b.seg(hx + 2.4, hy - 2, hx + 3, hy - 4.4, 0.6, '#f4ecd8'); b.line(g.cx - 3, g.by - 5, g.cx - 4, g.by + 3, '#8e8a84'); b.line(g.cx + 5, g.by - 5, g.cx + 4.4, g.by + 2, '#8e8a84'); } },
+  lion: { L: 14, R: 4.4, leg: 5, lr: 1.4, C: '#e8b25a', S: '#c48c3e', B: '#f6d898', hx: 0.6, hy: 3.4, hr: [3.3, 3.1], sn: [1.7, 1.4, 2.4, 1], snc: '#f8e2b4', ex: 0.8, ey: -0.9, top: 9, dip: 5, sdip: 1, bow: false, sound: 'ROAR',
+    pre: tailLine('#c48c3e', '#8a4a22', 5, 1), ears: g => { if (!g.fem) { g.b.ell(g.hx - 0.8, g.hy + 0.2, 5.2, 5.3, '#a85a26', '#8a4420'); for (let a = 0.4; a < TAU; a += 0.55) g.b.set(g.hx - 0.8 + Math.cos(a) * 5.6, g.hy + 0.2 + Math.sin(a) * 5.7, '#a85a26'); } else ears('#e8b25a', '#f49ab0', 2, 3)(g); }, last: g => { g.b.set(g.hx + 3.8, g.hy + 0.2, '#6a3a30'); if (g.fem) bow(g.b, g.hx - 1, g.hy - 3.4); } },
+  tiger: { L: 14, R: 4.4, leg: 4.6, lr: 1.5, C: '#f08a34', S: '#c86a24', B: '#fff0dc', hx: 1, hy: 3, hr: [3.4, 3.2], sn: [1.8, 1.4, 2.3, 1.1], snc: '#fff4e4', ex: 0.8, ey: -0.9, top: 9, dip: 5, sdip: 1, sound: 'GRRR',
+    pre: tailLine('#f08a34', '#2a1a1a', 5, 1), mid: g => stripes(g, '#2a1a1a', 5, g.cx - 6, g.cx + 4.5, 5), ears: ears('#f08a34', '#fff', 2, 3), post: g => { g.b.set(g.hx - 1, g.hy - 2.6, INK); g.b.set(g.hx + 1, g.hy - 2.8, INK); g.b.set(g.hx - 2.8, g.hy + 0.6, INK); }, last: g => g.b.set(g.hx + 3.8, g.hy + 0.4, '#d8607a') },
+  zebra: { L: 13, R: 4.2, leg: 6.4, lr: 1, C: '#f6f4ee', S: '#d2cfca', F: '#a8a4a4', hoof: '#2a2226', nr: 1.9, hx: 3, hy: 7.4, hr: [2.5, 2.1], sn: [2, 1.5, 2.4, 1], snc: '#3a3238', ex: 0.8, ey: -0.5, top: 12, dip: 13, sdip: 3, sound: 'BARK',
+    pre: tailLine('#f6f4ee', '#2a2226', 5), mid: g => stripes(g, '#2a2226', 5, g.cx - 5.4, g.cx + 4, 6), ears: g => { g.b.ell(g.hx - 1.6, g.hy - 2.6, 0.7, 1.4, '#f6f4ee'); }, post: g => { const { b, hx, hy, cx, by, L, R } = g; for (let k = 0; k <= 1; k += 0.2) { const x = lerp(cx + L * 0.36, hx - 0.5, k), y = lerp(by - R * 0.3, hy + 1, k); b.set(x - 2.2, y - 0.8, '#2a2226'); if (Math.round(k * 5) % 2) { b.set(x - 1, y, '#2a2226'); b.set(x, y + 0.4, '#2a2226'); b.set(x + 1, y + 0.8, '#2a2226'); } } b.set(hx - 1, hy - 0.5, '#2a2226'); } },
+  panda: { L: 11, R: 5.4, leg: 3.4, lr: 1.9, C: '#faf8f2', S: '#d8d6d2', F: '#1e1a20', N: '#2a262e', hx: 0.4, hy: 4, hr: [4.4, 4], sn: [1.7, 1.2, 2.6, 1.4], snc: '#fff', ex: 1.4, ey: -0.2, top: 10, dip: 3, sdip: 2, sound: 'MUNCH', byy: 0,
+    ears: g => { g.b.ell(g.hx - 3.2, g.hy - 3.4, 1.6, 1.6, '#2a262e'); g.b.ell(g.hx + 2.2, g.hy - 3.6, 1.6, 1.6, '#2a262e'); }, mid: g => { g.b.ell(g.cx + 3.6, g.by, 2.4, 5, '#2a262e'); }, post: g => { g.b.ell(g.hx + 1.2, g.hy, 1.4, 1.5, '#2a262e'); if (!g.sleep && g.pose !== 'blink') g.b.set(g.hx + 1.6, g.hy - 0.6, '#fff'); g.b.set(g.hx + 4, g.hy + 0.8, INK); if (g.eat) { g.b.line(g.hx + 2, g.hy + 3, g.hx + 8, g.hy, '#6ab84a'); g.b.set(g.hx + 8, g.hy - 1, '#4a9a3a'); g.b.set(g.hx + 7, g.hy - 1, '#8ad06a'); } } },
+  bear: { L: 14, R: 5.6, leg: 4, lr: 2, C: '#9a6238', S: '#764826', hx: 1, hy: 3, hr: [3.8, 3.5], sn: [2, 1.6, 2.8, 1], snc: '#d8ac7a', ex: 0.9, ey: -1, top: 9, dip: 5, sdip: 1.5, ears: ears('#9a6238', '#d8ac7a', 2.4, 3.2, 1.3), last: g => g.b.set(g.hx + 4.6, g.hy + 0.4, INK), sound: 'GRUNT' },
+  polar: { L: 15, R: 5.4, leg: 4, lr: 2, C: '#fbf9f2', S: '#d6dce4', hx: 2, hy: 3, hr: [3.4, 3], sn: [2.2, 1.5, 2.8, 0.9], ex: 0.9, ey: -0.9, top: 9, dip: 5, sdip: 1.5, ears: ears('#fbf9f2', '#c8d0dc', 2, 2.8, 1.1), last: g => g.b.set(g.hx + 4.8, g.hy + 0.3, INK), sound: 'BRRR' },
+  camel: { L: 14, R: 4.2, leg: 8, lr: 1.1, C: '#d8a868', S: '#b4864a', F: '#9a703c', nr: 1.6, hx: 5, hy: 6.6, hr: [2.6, 2], sn: [1.8, 1.4, 2.2, 0.8], snc: '#e4be86', ex: 0.6, ey: -0.5, top: 13, dip: 14, sdip: 3, sound: 'PTOOEY', mid: g => { g.b.ell(g.cx - 3, g.by - 4.2, 2.8, 3, '#d8a868', '#c49656'); g.b.ell(g.cx + 3, g.by - 4.2, 2.8, 3, '#d8a868', '#c49656'); g.b.set(g.cx - 3, g.by - 7, '#8a5a30'); g.b.set(g.cx + 3, g.by - 7, '#8a5a30'); }, pre: tailLine('#b4864a', '#8a5a30', 4), ears: g => g.b.ell(g.hx - 1.8, g.hy - 2, 0.7, 1, '#b4864a') },
+  pig: { L: 11, R: 4.6, leg: 2.8, lr: 1.2, C: '#f8b0ba', S: '#de8a98', B: '#fcc8ce', hoof: '#8a5a60', hx: 1, hy: 1.4, hr: [3.3, 3], sn: [1.3, 1.4, 3, 0.8], snc: '#e8808f', ex: 0.8, ey: -0.8, top: 7, dip: 3, sdip: 2, sound: 'OINK', pre: g => { const x = g.cx - g.L / 2 - 1, y = g.by - 2; [[0, 0], [-1, -1], [-2, 0], [-1, 1]].forEach(([a, c]) => g.b.set(x + a, y + c, '#de8a98')); }, ears: g => { g.b.ell(g.hx - 1.8, g.hy - 2.8, 1.2, 1.2, '#de8a98'); g.b.ell(g.hx + 1, g.hy - 3, 1, 1.2, '#de8a98'); } },
+  sheep: { L: 11, R: 4.8, leg: 3.8, lr: 0.9, C: '#faf6ec', S: '#dcd4c6', F: '#3a3038', N: '#4a3e48', hx: 2, hy: 1.8, hr: [2.4, 2.7], C2: 1, ex: 0.8, ey: -0.4, top: 8, dip: 4, sdip: 2, sound: 'BAA', mid: g => wool(g, '#faf6ec', '#dcd4c6'), post: g => { const { b, hx, hy } = g; b.ell(hx + 0.4, hy + 0.3, 2.3, 2.6, '#4a3e48'); b.ell(hx - 2.2, hy, 1.3, 0.8, '#4a3e48'); b.ell(hx - 0.2, hy - 2.6, 2.2, 1.5, '#faf6ec'); }, last: g => { if (!g.sleep && !g.up && g.pose !== 'blink') { g.b.set(g.hx + 0.8, g.hy - 0.4, '#fff'); g.b.set(g.hx + 1.8, g.hy - 0.4, INK); } else g.b.set(g.hx + 0.8, g.hy, '#d8c8d0'); } },
+  cow: { L: 15, R: 5, leg: 5, lr: 1.4, C: '#faf6ee', S: '#d8d2c8', F: '#a8a29a', hoof: '#3a3034', hx: 2.4, hy: 3.4, hr: [3, 2.9], sn: [2, 1.8, 2, 1.6], snc: '#f4b0b8', sns: '#dc929c', ex: 0.6, ey: -0.8, top: 9, dip: 7, sdip: 1, sound: 'MOO', pre: tailLine('#d8d2c8', '#3a3034', 6), mid: g => { g.b.ell(g.cx - 4, g.by - 1.6, 3, 2.6, '#3a3238'); g.b.ell(g.cx + 3, g.by - 0.4, 2.4, 2, '#3a3238'); g.b.ell(g.cx - 2, g.by + 5, 1.6, 1, '#f4b0b8'); }, ears: g => { g.b.ell(g.hx - 3.2, g.hy - 1.4, 1.5, 0.9, '#3a3238'); g.b.line(g.hx - 1.4, g.hy - 3, g.hx - 1.8, g.hy - 4.6, '#e8dcb8'); g.b.line(g.hx + 1.4, g.hy - 3, g.hx + 1.8, g.hy - 4.6, '#e8dcb8'); }, post: g => g.b.ell(g.hx - 1.4, g.hy - 0.6, 1.4, 2, '#3a3238'), byy: 1 },
+  fox: { L: 10, R: 3.2, leg: 3.6, lr: 0.9, C: '#ee7a34', S: '#c85c22', N: '#3a2226', F: '#2a181c', B: '#fff2e2', hx: 1.4, hy: 2.4, hr: [2.7, 2.3], sn: [1.6, 0.9, 2.4, 0.9], snc: '#fff2e2', ex: 0.7, ey: -0.5, top: 8, dip: 4, sdip: 1, sound: 'YIP', pre: g => { g.b.seg(g.cx - g.L / 2, g.by, g.cx - g.L / 2 - 5, g.by - 2, 1.8, '#ee7a34', '#c85c22'); g.b.ell(g.cx - g.L / 2 - 6, g.by - 2.4, 1.3, 1.3, '#fff2e2'); }, ears: g => { for (const d of [-1.8, 1]) { g.b.line(g.hx + d, g.hy - 2, g.hx + d - 0.4, g.hy - 4.4, '#ee7a34'); g.b.set(g.hx + d + 0.8, g.hy - 2.8, '#ee7a34'); g.b.set(g.hx + d - 0.4, g.hy - 4.4, '#3a2226'); } }, last: g => g.b.set(g.hx + 4, g.hy + 0.5, INK), byy: 1.5 },
+  skunk: { L: 9, R: 3.2, leg: 2.4, lr: 0.9, C: '#2e2a34', S: '#1e1a24', hx: 1.2, hy: 1.8, hr: [2.4, 2.1], sn: [1.3, 0.9, 2.2, 0.7], ex: 0.6, ey: -0.4, top: 12, dip: 3, sdip: 1, sound: 'PFFT', pre: g => { const x = g.cx - g.L / 2; g.b.seg(x, g.by, x - 2.5, g.by - 5, 1.6, '#2e2a34'); g.b.ell(x - 2, g.by - 7.5, 2.6, 2.8, '#2e2a34'); g.b.seg(x - 1.4, g.by - 3, x - 2, g.by - 8.4, 0.8, '#fff'); }, mid: g => { for (let i = -4; i < 5; i++) g.b.set(g.cx + i, g.by - 2.6, '#fff'); }, post: g => { g.b.set(g.hx, g.hy - 1.8, '#fff'); g.b.set(g.hx + 1, g.hy - 1.4, '#fff'); }, last: g => { if (!g.sleep) { g.b.set(g.hx + 0.6, g.hy - 0.4, '#fff'); } g.b.set(g.hx + 3.4, g.hy + 0.4, PINK); } },
+  cat: { L: 8.5, R: 2.7, leg: 3, lr: 0.8, C: '#f0a04a', S: '#cc7c30', B: '#fff0dc', hx: 0.8, hy: 2.6, hr: [2.4, 2.1], sn: [1, 0.8, 1.6, 0.8], snc: '#fff0dc', ex: 0.7, ey: -0.3, top: 8, dip: 3, sdip: 0.6, sound: 'MEOW', pre: tailLine('#f0a04a', '#fff0dc', 5, 1), mid: g => stripes(g, '#cc7c30', 3, g.cx - 3, g.cx + 1.6, 2), ears: g => { for (const d of [-1.8, 1]) { g.b.set(g.hx + d, g.hy - 2.4, '#f0a04a'); g.b.set(g.hx + d, g.hy - 3.2, '#f0a04a'); g.b.set(g.hx + d + 0.9, g.hy - 2.4, '#f0a04a'); } }, byy: 0.5 },
+  dog: { L: 9.5, R: 3, leg: 3.8, lr: 0.9, C: '#c8945c', S: '#a47240', B: '#f0dcbc', hx: 1.4, hy: 3, hr: [2.6, 2.3], sn: [1.7, 1.1, 2.1, 0.8], snc: '#f0dcbc', ex: 0.6, ey: -0.6, top: 8, dip: 4, sdip: 1, sound: 'WOOF', pre: tailLine('#c8945c', null, 4, 1), post: g => g.b.ell(g.hx - 1.8, g.hy + 0.4, 1.1, 2, '#7a4a28'), last: g => { g.b.set(g.hx + 3.8, g.hy + 0.2, INK); if (g.up) g.b.set(g.hx + 3, g.hy + 2.2, '#f0607a'); } },
+  mouse: { L: 4, R: 1.7, leg: 1, lr: 0.5, C: '#b0a8b4', S: '#8e8694', hx: 0.6, hy: 0.6, hr: [1.4, 1.2], ex: 0.5, ey: -0.3, top: 4, dip: 0.6, sdip: 0.4, sound: 'EEK', bow: false, pre: g => g.b.line(g.cx - 2.4, g.by + 0.8, g.cx - 5.5, g.by - 0.4, '#e09aa8'), ears: g => { g.b.ell(g.hx - 1, g.hy - 1.5, 0.9, 0.9, '#f0b0bc'); } },
+  unicorn: { L: 13, R: 4.1, leg: 6.6, lr: 1, C: '#fffafd', S: '#e6d8ee', F: '#c8b8d8', hoof: '#e8b84a', nr: 1.9, hx: 3, hy: 7.4, hr: [2.5, 2.1], sn: [2, 1.4, 2.4, 0.9], ex: 0.8, ey: -0.5, top: 16, dip: 13, sdip: 3, bow: false, sound: 'SPARKLE',
+    pre: g => { ['#ff8ac0', '#b48aff', '#7ac8ff'].forEach((c, i) => g.b.seg(g.cx - g.L / 2, g.by - 2 + i, g.cx - g.L / 2 - 4, g.by + 3 + i * 1.4, 0.8, c)); }, ears: g => g.b.ell(g.hx - 1.6, g.hy - 2.4, 0.6, 1.2, '#fffafd'), post: g => { const { b, hx, hy, cx, by, L, R } = g; b.line(hx + 1, hy - 2, hx + 3.4, hy - 7, '#ffd24a'); b.set(hx + 2, hy - 4, '#fff2b0'); for (let k = 0; k <= 1.05; k += 0.12) { const x = lerp(cx + L * 0.3, hx - 1, k), y = lerp(by - R * 0.7, hy - 1.4, k); b.ell(x - 1.6, y, 1, 1, ['#ff8ac0', '#b48aff', '#7ac8ff'][Math.floor(k * 9) % 3]); } } },
+};
+function giraffePatch(b, x, y, w, h, seed) { for (let j = 0; j < h; j++) for (let i = 0; i < w; i++) if (b.get(Math.round(x + i), Math.round(y + j)) === '#f4cc6a' && ((i + (Math.floor(j / 3) % 2) * 2 + seed) % 4 < 2) && j % 3 < 2) b.set(x + i, y + j, '#b8742c'); }
+Q.giraffe = { L: 11, R: 4, leg: 9, lr: 1, C: '#f4cc6a', S: '#d8a848', F: '#c09040', hoof: '#5a3a24', nr: 1.6, hx: 4, hy: 19, hr: [2.2, 1.9], sn: [1.9, 1.3, 2.2, 0.9], snc: '#fae0a0', ex: 0.6, ey: -0.6, top: 24, dip: 26, sdip: 6, sound: 'HMMM', pre: tailLine('#d8a848', '#5a3a24', 5), mid: g => giraffePatch(g.b, g.cx - 6, g.by - 4, 12, 7, 0), post: g => { giraffePatch(g.b, g.hx - 8, g.hy + 2, 9, 18, 1); g.b.line(g.hx - 0.6, g.hy - 2, g.hx - 0.8, g.hy - 4, '#8a5a30'); g.b.line(g.hx + 0.9, g.hy - 2, g.hx + 0.9, g.hy - 4, '#8a5a30'); g.b.ell(g.hx - 2.2, g.hy - 1, 1, 0.6, '#d8a848'); }, byy: 2 };
+
+// ---- those that are not shaped like that
+const wkOf = p => /^w\d$/.test(p) ? +p[1] : -1;
+const eye = (b, x, y, pose, c = INK) => { if (pose === 'sleep' || pose === 'blink') { b.set(x, y + 0.5, c); b.set(x - 1, y + 0.5, c); } else b.set(x, y, c); };
+const S2 = {
+  penguin(pose, fem) { const b = new SB(16, 18), k = wkOf(pose), tilt = k < 0 ? 0 : k % 2 ? 0.8 : -0.8, x = 7, fy = 16, sl = pose === 'sleep' ? 1 : 0;
+    b.set(x - 1 + (k === 0 ? 1 : 0), fy, '#f0a030'); b.set(x - 2, fy, '#f0a030'); b.set(x + 2, fy, '#f0a030'); b.set(x + 1, fy, '#f0a030');
+    b.ell(x + tilt * 0.4, 10.5, 3.4, 5, '#2e3448', '#20243a'); b.ell(x + 1 + tilt * 0.4, 11.4, 2.3, 3.8, '#fbf8f0'); b.ell(x + 0.4 + tilt, 4.6 + sl, 2.7, 2.5, '#2e3448'); b.ell(x + 1.8 + tilt, 5 + sl, 1.3, 1.3, '#fbf8f0');
+    b.set(x + 3.8 + tilt, 5 + sl, '#f0a030'); b.set(x + 4.6 + tilt, 5.2 + sl, '#f0a030'); eye(b, x + 1.7 + tilt, 4.4 + sl, pose); const f = pose === 'up' ? -3 : pose === 'eat' ? 0 : 3; b.line(x - 2.6, 8.5, x - 4.6, 9 + f, '#20243a'); if (pose === 'up') b.line(x + 2.6, 8.5, x + 5, 6, '#20243a');
+    if (fem) bow(b, x - 0.5 + tilt, 2.4 + sl); return bake(b.outline(INK), x, fy); },
+  monkey(pose, fem) { const b = new SB(20, 18), k = wkOf(pose), x = 9, fy = 16, C = '#8a5a34', S = '#6a4224', F = '#f0c8a0', q = k < 0 ? 0 : Math.sin(k / 4 * TAU) * 2;
+    b.line(x - 3, 12, x - 6, 12, S); b.line(x - 6, 12, x - 7, 8, S); b.set(x - 6, 7, S); b.line(x - 1, 13, x - 1 - q, fy, S); b.line(x + 1, 13, x + 1 + q, fy, C); b.ell(x, 11.5, 2.5, 3, C, S); b.ell(x + 0.9, 12, 1.4, 2, F);
+    const hy = 6 + (pose === 'sleep' ? 1 : 0); b.ell(x - 2.8, hy, 1.3, 1.3, F); b.ell(x + 0.4, hy, 3, 2.8, C, S); b.ell(x + 1.3, hy + 0.6, 1.9, 1.8, F); eye(b, x + 1.6, hy, pose); b.set(x + 2, hy + 1.8, '#a85a4a');
+    if (pose === 'up') { b.line(x - 2, 10, x - 4, 5, C); b.line(x + 2, 10, x + 4.6, 5, C); } else if (pose === 'eat') { b.line(x + 2, 10, x + 4, 8, C); b.line(x + 4, 7, x + 5, 5, '#ffd84a'); b.set(x + 5, 4, '#ffd84a'); } else { b.line(x - 2, 10, x - 3, 13, C); b.line(x + 2, 10, x + 3, 13, C); }
+    if (pose === 'hang') { b.line(x + 1, 9, x + 1, 1, C); } if (fem) bow(b, x, hy - 3); return bake(b.outline(INK), x, fy); },
+  rabbit(pose, fem) { const b = new SB(15, 14), k = wkOf(pose), hop = k === 1 || k === 2 ? 2 : 0, x = 6, fy = 12, C = fem ? '#fbf6f0' : '#c8a07a', S = fem ? '#dcd2ca' : '#a47c58', y = fy - hop;
+    b.ell(x - 3.4, y - 3, 1.2, 1.2, '#fff'); b.ell(x, y - 2.6, 3.2, 2.6, C, S); b.set(x - 2, y, S); b.set(x - 1, y, S); b.set(x + 2 + hop / 2, y, S); const hy = y - 5.4 + (pose === 'eat' ? 2 : pose === 'sleep' ? 2 : 0); b.ell(x + 2.6, hy, 2.1, 1.9, C, S);
+    const lay = pose === 'sleep' || hop ? 1 : 0; for (const d of [0, 1.8]) if (lay) { b.line(x + 1.4 + d * 0.4, hy - 1, x - 1.4 + d * 0.4, hy - 1.6 + d * 0.4, C); } else { b.line(x + 1.6 + d, hy - 1.5, x + 1.2 + d, hy - 5, C); b.set(x + 1.4 + d, hy - 3, PINK); } eye(b, x + 3.4, hy - 0.4, pose); b.set(x + 4.6, hy + 0.3, PINK); return bake(b.outline(INK), x, fy); },
+  tortoise(pose, fem) { const b = new SB(20, 13), k = wkOf(pose), q = k < 0 ? 0 : Math.sin(k / 4 * TAU), x = 9, fy = 11, sl = pose === 'sleep'; const G = '#9ab85a';
+    if (!sl) { b.seg(x + 5, 7.6, x + 7.6, 5.6, 1.1, G); b.ell(x + 8, 5, 1.7, 1.5, G, '#7a9644'); eye(b, x + 8.6, 4.8, pose); b.line(x - 4, 9, x - 4 - q, fy, '#7a9644'); b.line(x + 4, 9, x + 4 + q, fy, '#7a9644'); b.set(x - 5 - q, fy, '#7a9644'); b.set(x + 5 + q, fy, '#7a9644'); } else b.ell(x + 6, 9.6, 1.4, 1, G);
+    b.ell(x, 7, 5.8, 4.2, '#b07a3e', '#8a5a2a'); b.rect(x - 5, 9, 11, 1, '#d8ac6a'); for (const [a, c] of [[-3, 6], [0, 5], [3, 6], [-1.5, 8], [1.6, 8]]) b.ell(x + a, c, 0.9, 0.7, '#8a5a2a'); if (fem) bow(b, x + 7, 3); return bake(b.outline(INK), x, fy); },
+  ostrich(pose, fem) { const b = new SB(24, 32), k = wkOf(pose), q = k < 0 ? 0 : Math.sin(k / 4 * TAU) * 3, x = 10, fy = 30, C = fem ? '#8a7464' : '#2e2830', P = '#e8b09a'; const sl = pose === 'sleep', dy = sl ? 9 : 0;
+    if (!sl) { b.line(x - 1, 20, x - 1 - q * 0.4, 25, P); b.line(x - 1 - q * 0.4, 25, x - 1 - q, fy, P); b.set(x - q, fy, P); b.line(x + 1.5, 20, x + 1.5 + q * 0.4, 25, '#c88a78'); b.line(x + 1.5 + q * 0.4, 25, x + 1.5 + q, fy, '#c88a78'); b.set(x + 2.5 + q, fy, '#c88a78'); }
+    b.ell(x - 5, 15 + dy, 2.6, 2.2, '#fff'); b.ell(x, 16.5 + dy, 5.6, 4.4, C, mixHex(C, '#000000', 0.3)); b.ell(x - 2, 18.6 + dy, 2.4, 1.2, '#fff');
+    const hx = x + 6.5, hy = pose === 'eat' ? 26 : 4 + dy; b.seg(x + 4, 14 + dy, hx - 0.4, hy + 1, 0.8, P); b.ell(hx, hy, 1.9, 1.6, P); b.line(hx + 2, hy + 0.3, hx + 4, hy + 0.7, '#e88a4a'); b.set(hx + 0.7, hy - 0.4, '#fff'); eye(b, hx + 1.2, hy - 0.4, pose); if (fem) bow(b, hx - 0.4, hy - 1.6); return bake(b.outline(INK), x, fy); },
+  flamingo(pose, fem) { const b = new SB(20, 26), k = wkOf(pose), q = k < 0 ? 0 : Math.sin(k / 4 * TAU) * 2.4, x = 8, fy = 24, C = '#ff8aa4', S = '#e8648a', L = '#e87a8a';
+    if (k < 0) { b.line(x, 15, x, fy, L); b.line(x + 1, 15, x + 3, 18, L); b.line(x + 3, 18, x + 1, 19, L); } else { b.line(x - 1, 15, x - 1 - q, fy, L); b.line(x + 1, 15, x + 1 + q, fy, L); }
+    b.ell(x - 0.5, 13, 4.2, 3, C, S); b.line(x - 4, 12, x - 6, 14, S); const e = pose === 'eat'; if (pose === 'sleep') { b.ell(x - 1, 10.6, 1.7, 1.4, C); b.set(x - 2.4, 11, INK); } else { b.line(x + 3, 12, x + 5.5, 9, C); b.line(x + 5.5, 9, x + 4, e ? 14 : 5, C); b.line(x + 6, 9, x + 4.6, e ? 14 : 5, C); b.line(x + 4, e ? 15 : 4, x + 5, e ? 16 : 3, C); const hy = e ? 17 : 3; b.ell(x + 6, hy, 1.6, 1.4, C); b.line(x + 8, hy + 0.4, x + 8.6, hy + 2, '#fff0d8'); b.set(x + 8.6, hy + 2.6, INK); eye(b, x + 6.4, hy - 0.2, pose); if (fem) bow(b, x + 5, hy - 1.6); } return bake(b.outline(INK), x, fy); },
+  kangaroo(pose, fem) { const b = new SB(26, 26), k = wkOf(pose), h = k === 1 || k === 2 ? 4 : 0, x = 11, fy = 24, y = fy - h, C = '#c88a5a', S = '#a46a3e', B = '#f0d0a8';
+    b.seg(x - 3, y - 5, x - 9, y - (h ? 5 : 0.6), 1.3, S); b.seg(x - 1, y - 5, x - 2 + (h ? -2 : 0), y - 1.4, 1.6, S); b.line(x - 3, y, x + 3, y, S); b.ell(x, y - 7.5, 3.8, 5, C, S); b.ell(x + 1.6, y - 7, 2.2, 3.6, B); b.seg(x + 1, y - 11, x + 3, y - 15, 1.3, C);
+    const hx = x + 4.2, hy = y - 16.4 + (pose === 'sleep' ? 1.4 : 0); b.line(hx - 1.4, hy - 1, hx - 2, hy - 5, C); b.line(hx - 0.2, hy - 1, hx, hy - 5, S); b.ell(hx, hy, 2.2, 1.8, C, S); b.ell(hx + 2.2, hy + 0.7, 1.4, 1, B); b.set(hx + 3.6, hy + 0.3, INK); eye(b, hx + 0.6, hy - 0.4, pose); b.line(x + 3, y - 10, x + 5.4, y - 8, C);
+    if (fem) { b.ell(x + 3, y - 8.4, 1.4, 1.2, C); b.set(x + 3.6, y - 8.8, INK); b.set(x + 2.4, y - 10, C); b.set(x + 3.6, y - 10, C); } return bake(b.outline(INK), x, fy); },
+  croc(pose, fem) { const b = new SB(34, 14), k = wkOf(pose), q = k < 0 ? 0 : Math.sin(k / 4 * TAU) * 1.6, x = 14, fy = 12, C = fem ? '#8ab452' : '#6a9a4a', S = fem ? '#68903c' : '#4c7836'; b.seg(x - 5, 8.4, x - 11, 10.6, 1.6, C, S); b.ell(x, 8, 6.4, 2.9, C, S); if (pose !== 'sleep') { b.line(x - 4, 9, x - 4 - q, fy, S); b.line(x + 4, 9, x + 4 + q, fy, S); b.set(x - 3 - q, fy, S); b.set(x + 5 + q, fy, S); } b.rect(x - 5, 10, 11, 1, '#d8dc9a');
+    const o = pose === 'up' ? 2 : 0; b.seg(x + 6, 7.4, x + 9, 7, 2.2, C, S); b.seg(x + 9, 7 - o * 0.6, x + 15, 7.4 - o * 1.6, 1, C); b.seg(x + 8, 9, x + 14, 9.4, 0.7, S); for (let i = 0; i < 4; i++) b.set(x + 9.5 + i * 1.6, 8.6 - o * 0.3, '#fff'); b.ell(x + 8, 4.8, 1.2, 1.1, C); eye(b, x + 8.4, 4.8, pose); for (let i = -10; i < 6; i += 2) b.set(x + i, i < -6 ? 8.6 + (-i - 6) * 0.2 : 5, S); if (fem) bow(b, x + 6, 4); return bake(b.outline(INK), x, fy); },
+  sloth(pose, fem) { const b = new SB(18, 15), k = wkOf(pose), x = 8, fy = 13, C = '#a8937a', S = '#86725c'; b.ell(x, 9.4, 4, 3.4, C, S); b.line(x + 3, 11, x + 5 + (k > 1 ? 1 : 0), fy, S); b.line(x - 3, 11, x - 4, fy, S); b.ell(x + 3.8, 6, 2.8, 2.5, C, S); b.ell(x + 4.4, 6.2, 2, 1.8, '#f0e0c4'); b.set(x + 4, 6.4, '#6a5040'); b.set(x + 3, 6.8, '#6a5040'); b.set(x + 6, 6.4, '#6a5040'); eye(b, x + 5.6, 5.8, pose === 'stand' ? 'blink' : pose); b.set(x + 5, 7.2, '#3a2a2a'); if (fem) bow(b, x + 3, 3); return bake(b.outline(INK), x, fy); },
+  snail(pose, fem) { const b = new SB(13, 10), x = 6, fy = 8; b.rect(x - 4, 7, 9, 1, '#d8c08a'); b.rect(x - 3, 8, 7, 1, '#d8c08a'); b.line(x + 4, 7, x + 5, 5, '#d8c08a'); b.set(x + 5, 3, '#d8c08a'); b.set(x + 4, 4, '#d8c08a'); b.set(x + 6, 3, INK); b.ell(x - 0.4, 4.6, 2.8, 2.6, fem ? '#e87a9a' : '#c87a4a', fem ? '#c85a7a' : '#a45a30'); b.set(x, 4, '#fff0d8'); b.set(x - 1, 5, '#fff0d8'); return bake(b.outline(INK), x, fy); },
+  peacock(pose, fem) { const b = new SB(34, 30), k = wkOf(pose), q = k < 0 ? 0 : Math.sin(k / 4 * TAU) * 1.6, x = 16, fy = 28, C = fem ? '#a8947a' : '#2a6ae0', S = fem ? '#86725a' : '#1e4cb0';
+    if (!fem && pose === 'up') { for (let r = 13; r > 4; r -= 1) for (let a = Math.PI * 1.02; a < TAU * 0.99; a += 0.05) b.set(x - 1 + Math.cos(a) * r, 21 + Math.sin(a) * r * 1.05, r > 11 ? '#2f9a6a' : '#3cb87a'); for (let a = Math.PI * 1.08; a < TAU * 0.98; a += 0.33) { b.ell(x - 1 + Math.cos(a) * 11, 21 + Math.sin(a) * 11.4, 1.2, 1.2, '#ffd24a'); b.set(x - 1 + Math.cos(a) * 11, 21 + Math.sin(a) * 11.4, '#2a4ac0'); } }
+    else if (!fem) { b.seg(x - 3, 21, x - 13, 25, 1.7, '#3cb87a', '#2f8a5a'); for (const [a, c] of [[-7, 22.4], [-10, 24], [-13, 25]]) b.set(x + a, c, '#ffd24a'); } else b.seg(x - 3, 21, x - 7, 22.6, 1.2, S);
+    b.line(x - 1, 23, x - 1 - q, fy, '#8a7a5a'); b.line(x + 1, 23, x + 1 + q, fy, '#8a7a5a'); b.ell(x, 21, 3.8, 2.8, C, S); b.seg(x + 2.4, 20, x + 4, 14, 1.1, C, S); b.ell(x + 4.4, 13, 1.7, 1.5, C); b.set(x + 6.4, 13.4, '#e8c060'); eye(b, x + 5, 12.8, pose, '#0a0a14'); if (!fem) b.set(x + 4.4, 13.4, '#fff'); for (const d of [-1, 0.4, 1.8]) { b.line(x + 4, 11, x + 4 + d, 9.4, S); } return bake(b.outline(INK), x, fy); },
+  duck(pose, fem) { const b = new SB(15, 13), k = wkOf(pose), x = 6, fy = 11; b.set(x - 1 + (k > 1 ? 1 : 0), fy, '#f0a030'); b.set(x + 1 - (k > 1 ? 1 : 0), fy, '#f0a030'); b.ell(x, 8, 3.6, 2.5, fem ? '#b8946a' : '#e8e4dc', fem ? '#94724c' : '#c4beb4'); b.set(x - 4, 6.6, fem ? '#94724c' : '#4a4450'); b.ell(x + 3, 4.4, 1.9, 1.7, fem ? '#a8845a' : '#2f8a5a'); if (!fem) b.set(x + 2.6, 6.2, '#fff'); b.set(x + 5, 4.8, '#f0b030'); b.set(x + 6, 4.8, '#f0b030'); eye(b, x + 3.6, 4, pose); return bake(b.outline(INK), x, fy); },
+};
+const SOUND = { penguin: 'HONK', monkey: 'OOK', rabbit: '', tortoise: '', ostrich: 'BOOM', flamingo: 'HONK', kangaroo: 'BOING', croc: 'SNAP', sloth: '', snail: '', peacock: 'AAAOW', duck: 'QUACK' };
+const soundOf = sp => Q[sp] ? Q[sp].sound : SOUND[sp] || '';
+const animal = (sp, pose, fem, baby) => spr(sp + pose + (fem ? 'f' : 'm') + (baby ? 'b' : ''), () => {
+  const s = Q[sp] ? quad(Q[sp], pose, fem) : S2[sp](pose, fem);
+  if (!baby) return s;
+  const k = 0.56, r = mk(s.w * k, s.h * k), l = mk(s.w * k, s.h * k);                       // babies: the same animal, shrunk with its outline redrawn
+  const src = s.r.getContext('2d').getImageData(0, 0, s.w, s.h).data, b = new SB(Math.ceil(s.w * k) + 2, Math.ceil(s.h * k) + 2);
+  for (let y = 0; y < Math.floor(s.h * k); y++) for (let x = 0; x < Math.floor(s.w * k); x++) { let best = null; for (const [ox, oy] of [[0.5, 0.5], [0.2, 0.2], [0.8, 0.2], [0.2, 0.8], [0.8, 0.8]]) { const i = (Math.floor((y + oy) / k) * s.w + Math.floor((x + ox) / k)) * 4; if (src[i + 3] && !(src[i] === 0x22 && src[i + 1] === 0x18)) { best = `rgb(${src[i]},${src[i + 1]},${src[i + 2]})`; break; } } if (best) b.set(x + 1, y + 1, best); }
+  const hw = s.w * k * 0.72, gy = s.h * k * 0.34; b.outline(INK); return bake(b, Math.round(s.ax * k) + 1, Math.round(s.ay * k));
+});
+
+// ---- people: robes, sandals, and Noah's beard
+const FOLK = {
+  noah: { id: 'noah', robe: '#5a7ab0', robeS: '#44608e', sash: '#e8b84a', skin: '#e8b48c', beard: '#f6f2ea', hood: null, tall: 1 },
+  wife: { id: 'wife', robe: '#b0588a', robeS: '#8c426c', sash: '#f4d8a0', skin: '#e8b48c', hood: '#f0e4cc' },
+  son: { id: 'son', robe: '#6a9a58', robeS: '#507a42', sash: '#8a5a34', skin: '#d8a07a', beard: null, hair: '#4a2e1e' },
+};
+function folkSpr(L, pose) {
+  const b = new SB(26, 26), x = 10, fy = 24, k = wkOf(pose), q = k < 0 ? 0 : Math.sin(k / 4 * TAU) * 1.6, up = L.tall ? 1 : 0, hy = 8 - up, R = L.robe, RS = L.robeS;
+  b.set(x - 1 - q, fy, '#7a4a2c'); b.set(x - q, fy, '#7a4a2c'); b.set(x + 1 + q, fy, '#7a4a2c'); b.set(x + 2 + q, fy, '#7a4a2c');
+  for (let y = 12 - up; y < fy; y++) { const w = 2.3 + (y - 12 + up) * 0.17; for (let i = -Math.round(w); i <= Math.round(w) + 1; i++) b.set(x + i + (y > 19 ? q * 0.3 : 0), y, i < -w + 1.4 || (y > 18 && i === 1) ? RS : R); }
+  b.rect(x - 2, 16 - up, 6, 1, L.sash); b.set(x - 2, 17 - up, L.sash); b.set(x - 2, 18 - up, L.sash);
+  b.ell(x + 0.9, hy, 2.6, 2.6, L.skin);
+  if (L.hood) { b.ell(x - 0.1, hy - 0.6, 3.1, 3, L.hood); b.ell(x + 1.6, hy + 0.3, 1.9, 2, L.skin); b.seg(x - 1.6, hy + 1, x - 2, hy + 5, 1.1, L.hood); b.set(x + 1, hy - 2.6, '#c89a5a'); }
+  if (L.hair) { b.ell(x + 0.3, hy - 1.8, 2.7, 1.4, L.hair); b.set(x - 1.6, hy, L.hair); b.set(x - 1.6, hy + 1, L.hair); }
+  if (L.beard) { b.ell(x + 1.5, hy + 3, 2.5, 3, L.beard, '#d8d2c8'); b.set(x + 1.6, hy + 5.8, L.beard); b.ell(x - 0.6, hy - 1.6, 2.3, 1.7, L.beard); b.set(x - 1.8, hy + 0.6, L.beard); b.set(x + 1.4, hy + 1.5, '#c87a6a'); b.set(x + 3.6, hy + 0.5, '#d89a78'); }
+  if (pose === 'blink' || pose === 'sleep') b.set(x + 2.2, hy, '#8a5a4a'); else b.set(x + 2.2, hy - 0.2, INK);
+  const ax = x + 2, ay = 13 - up, A = (dx, dy, dx2, dy2) => { b.line(ax, ay, ax + dx, ay + dy, R); b.line(ax, ay + 1, ax + dx, ay + dy + 1, RS); b.line(ax + dx, ay + dy, ax + (dx2 ?? dx), ay + (dy2 ?? dy), L.skin); }, B = (dx, dy) => { b.line(x - 1, ay, x - 1 + dx, ay + dy, RS); b.set(x - 1 + dx * 1.2, ay + dy * 1.2, L.skin); };
+  switch (pose) {
+    case 'list': A(2, 1, 3, 1); b.rect(ax + 3, ay - 3, 4, 6, '#fff6dc'); b.set(ax + 4, ay - 2, '#8a7a6a'); b.set(ax + 5, ay - 2, '#8a7a6a'); b.set(ax + 4, ay, '#8a7a6a'); b.set(ax + 5, ay, '#8a7a6a'); b.set(ax + 6, ay - 3, '#b07a3e'); break;
+    case 'tick': A(2, 0, 3, -1); b.rect(ax + 3, ay - 3, 4, 6, '#fff6dc'); b.line(ax + 4, ay, ax + 5, ay + 1, '#2f9a44'); b.line(ax + 5, ay + 1, ax + 7, ay - 3, '#2f9a44'); break;
+    case 'wave0': case 'wave1': A(2, -3, pose === 'wave0' ? 2 : 4, -5); B(-1, 3); break;
+    case 'cheer': A(2.4, -4, 3, -5); B(-2.4, -4); break;
+    case 'point': A(4, -1, 5.4, -1.4); break;
+    case 'hold': A(3, 1, 4, 0); break;                                   // something in the hand is drawn by the event
+    case 'release': A(3, -4, 4, -5.4); b.line(x, ay, x + 3, ay - 3, RS); break;
+    case 'rod': A(2.6, 1, 3.4, 1); b.line(ax + 3, ay + 1, ax + 11, ay - 8, '#8a6038'); break;
+    case 'think': A(1.6, -1, 1.4, -2.6); break;
+    case 'nose': A(2.4, -2.4, 1.8, -4); break;
+    case 'hammer0': A(2, -3, 2.6, -4); b.line(ax + 2, ay - 4, ax + 1, ay - 7, '#8a6038'); b.rect(ax - 1, ay - 8, 4, 2, '#8a8e98'); break;
+    case 'hammer1': A(3, 1, 4, 1); b.line(ax + 4, ay + 1, ax + 7, ay, '#8a6038'); b.rect(ax + 7, ay - 2, 2, 4, '#8a8e98'); break;
+    case 'sweep0': case 'sweep1': { const d = pose === 'sweep0' ? -1.5 : 1.5; A(2, 2); b.line(ax + 1.4, ay - 2, ax + 3 + d, fy - 1, '#a8845a'); b.rect(ax + 2 + d, fy - 2, 4, 2, '#e0c070'); break; }
+    case 'staff': A(2.6, 1, 3.2, 0.6); b.line(ax + 3.4, 3, ax + 3.4, fy, '#8a5a30'); b.set(ax + 2.6, 2.6, '#8a5a30'); b.set(ax + 1.8, 3.4, '#8a5a30'); break;
+    default: A(0.8 + q * 0.4, 3.4, 1 + q * 0.5, 4.4);
+  }
+  return bake(b.outline(INK), x, fy);
+}
+const folk = (L, pose) => spr(L.id + pose, () => folkSpr(L, pose));
+function doveSpr(p, leaf) { const b = new SB(16, 14), x = 7, C = '#ffffff', S = '#d8e0ee'; b.ell(x, 8, 3.4, 1.8, C, S); b.line(x - 3, 8, x - 6, 7, S); b.line(x - 3, 9, x - 6, 9, C); b.ell(x + 3.4, 6.4, 1.5, 1.4, C); b.set(x + 5.4, 6.8, '#f0a040'); b.set(x + 3.8, 6.2, INK); if (p === 'f0') { b.line(x, 7, x - 2, 2, C); b.line(x + 1, 7, x, 2, C); b.line(x - 1, 7, x - 3, 3, S); } else if (p === 'f1') { b.line(x, 9, x - 2, 12, C); b.line(x - 1, 9, x - 3, 12, S); } else { b.line(x - 2, 7.4, x + 1, 7.8, S); b.set(x, 10.4, '#f0a040'); b.set(x + 1, 10.4, '#f0a040'); } b.outline('#5a6a8a'); if (leaf) { b.line(x + 6, 7, x + 8, 9, '#5a8a3a'); b.set(x + 7, 6, '#6ab84a'); b.set(x + 8, 7, '#6ab84a'); b.set(x + 6, 9, '#6ab84a'); b.set(x + 8, 10, '#6ab84a'); } return bake(b, x, 10); }
+const dove = (p, leaf) => spr('dove' + p + (leaf ? 1 : 0), () => doveSpr(p, leaf));
+
+
+// ---------------------------------------------------------------- world
+const world = { t: 0, night: 0, dusk: 0, dist: 0, v: 14, vT: 14, parts: [], popups: [], items: [], swell: 1, swellT: 1, rain: 0, rainT: 0, cloud: 0, cloudT: 0, snow: 0, snowT: 0, lightning: 0, bolt: null, shake: 0, shift: 0, shiftT: 0, rainbow: 0, rainbowT: 0, wind: 0, day: 1, kick: 0, sea: [], gust: 0, starry: 0, starryT: 0 };
+let HOR, WL, AX, AY;    // horizon, waterline, and where the ark's own drawing (AW x AH) sits on the screen
+const AW = 300, AH = 172, FLOOR = [86, 118, 150], LAD = 118, DECKH = 28, ARKWL = 157;
+function layout() { HOR = Math.round(H * 0.6); WL = Math.round(Math.min(H * 0.82, H - 34)); }
+const STORE = 'backgrounds.noahsArk.start';
+function voyageDay() {
+  if (DAY_FORCE >= 1) return Math.min(40, Math.round(DAY_FORCE));
+  let s = 0; const today = Math.floor((Date.now() - new Date().getTimezoneOffset() * 60000) / 864e5);
+  try { s = +localStorage.getItem(STORE); if (!(s > 0 && s <= today)) { s = today; localStorage.setItem(STORE, s); } } catch (e) { s = today; }
+  return (today - s) % 40 + 1;
+}
+function localHour() {
+  if (TIME_FORCE) { const [h, m] = TIME_FORCE.split(':').map(Number); return ((((h || 0) + (m || 0) / 60 + world.t / 3600) % 24) + 24) % 24; }
+  const d = new Date(); return d.getHours() + d.getMinutes() / 60 + d.getSeconds() / 3600;
+}
+function updateLight() {
+  const h = localHour(), day = smooth(5.3, 7.3, h) * (1 - smooth(18.2, 20.2, h));
+  world.night = 1 - day;
+  world.dusk = Math.max(Math.exp(-(((h - 6.4) / 0.8) ** 2)), Math.exp(-(((h - 19) / 0.9) ** 2))) * (1 - world.cloud * 0.75);
+  world.sunP = (h - 6) / 12.6; world.moonP = (((h - 18) / 12) % 2 + 2) % 2;
+}
+const isNight = () => world.night > 0.6;
+
+// ---------------------------------------------------------------- the ark (its own little drawing; bow on the right)
+const hullL = y => 14 + 36 * Math.pow(clamp((y - 82) / 82, 0, 1), 2.4), hullR = y => 287 - 40 * Math.pow(clamp((y - 82) / 82, 0, 1), 2);
+const ship = { y: 0, slope: 0 };
+let arkBack, arkFront, arkLayer, arkCtx;
+// where everybody lives: [deck, x0, x1, theme, choices of who (each a list of kinds, every kind comes as a pair)]
+const CABINS = {
+  big: [2, 42, 112, [['elephant'], ['elephant'], ['rhino']]], pool: [2, 125, 194, [['hippo', 'duck'], ['croc'], ['hippo']]], ice: [2, 196, 256, [['polar'], ['penguin', 'penguin'], ['penguin', 'penguin']]],
+  den: [1, 26, 70, [['panda'], ['bear']]], cats: [1, 72, 112, [['lion'], ['tiger']]], farm: [1, 125, 184, [['pig'], ['cow'], ['sheep']]], jungle: [1, 186, 230, [['monkey', 'sloth']]], nook: [1, 232, 272, [['fox', 'mouse'], ['skunk'], ['cat', 'mouse'], ['dog']]],
+  stern: [0, 22, 64, [['zebra'], ['camel'], ['kangaroo'], ['ostrich']]], tower: [0, 68, 108, [['giraffe']]], bow: [0, 204, 262, [['flamingo', 'tortoise'], ['peacock', 'rabbit'], ['flamingo', 'rabbit'], ['ostrich', 'tortoise']]],
+};
+const cabinMid = c => (CABINS[c][1] + CABINS[c][2]) / 2;
+const W1 = '#9a6438', W2 = '#7c4c2a', W3 = '#b87c48', W4 = '#5a3520', W5 = '#d29a5e';
+function planks(x, y, w, h, base, dark, light, seed = 1, row = 5) {
+  rect(x, y, w, h, base);
+  for (let j = 0; j < h; j += row) { rect(x, y + j, w, 1, dark); if (light) rect(x, y + j + 1, w, 1, light); const off = Math.floor(hash2(j, seed) * 20); for (let i = off; i < w; i += 21 + Math.floor(hash2(i, j + seed) * 8)) rect(x + i, y + j, 1, Math.min(row, h - j), dark); }
+}
+function hay(x, y, w, h) { for (let i = 0; i < w; i++) { const k = Math.sin((i + 0.5) / w * Math.PI), t = Math.round(h * k * (0.8 + hash(i * 3.3 + x) * 0.3)); for (let j = 0; j < t; j++) px(x + i, y - 1 - j, hash2(i + x, j) < 0.3 ? '#b8882e' : hash2(i, j + x) < 0.5 ? '#f0cc62' : '#dcb044'); } }
+function lamp(x, y) { rect(x, y, 1, 3, W4); rect(x - 1, y + 3, 3, 1, '#4a3a30'); rect(x - 1, y + 4, 3, 3, '#ffe08a'); rect(x - 1, y + 7, 3, 1, '#4a3a30'); LAMPS.push([x + 0.5, y + 5.5]); }
+let LAMPS = [], TUB = null;
+function sign(str, x, y) { const w = textW(str) + 4; rect(x - 1, y - 1, w + 2, 11, INK); rect(x, y, w, 9, '#e8cc96'); rect(x, y + 8, w, 1, '#c09a60'); text(str, x + 2, y + 2, '#5a3520'); }
+const THEMES = {
+  big(x, y, w, h, f) { planks(x, y, w, h, '#8a6a4a', '#775a3e', '#947452', 3); rect(x + 6, y + 6, 13, 9, '#5a3a24'); rect(x + 7, y + 7, 11, 7, '#8ac4e8'); rect(x + 12, y + 7, 1, 7, '#5a3a24'); hay(x + 2, f, 20, 7); hay(x + w - 16, f, 16, 5); rect(x + 30, y + 5, 12, 9, '#e8d8b0'); rect(x + 30, y + 5, 12, 1, '#b89a68'); for (const [a, b] of [[33, 9], [37, 9]]) { ellipse(x + a, y + b, 1, 1, '#8a94a8'); } text('2X2', x + 45, y + 7, '#6e5238'); },
+  pool(x, y, w, h, f) { rect(x, y, w, h, '#4f9ea6'); for (let j = 0; j < h; j += 5) for (let i = 0; i < w; i += 5) { rect(x + i, y + j, 4, 4, (i + j) % 2 ? '#5fb2b8' : '#68bcc0'); if (hash2(i, j) < 0.12) rect(x + i + 1, y + j + 1, 2, 2, '#8ad8d4'); } rect(x + 4, y + 5, 9, 12, '#e8f4f0'); rect(x + 5, y + 6, 7, 10, '#c0e4e4'); line(x + 6, y + 12, x + 10, y + 7, '#ffffff'); line(x + w - 8, y, x + w - 8, y + 9, '#c8a050'); rect(x + w - 11, y + 9, 6, 2, '#e8c060'); },
+  ice(x, y, w, h, f) { rect(x, y, w, h, '#8cb8dc'); for (let j = 0; j < h; j++) for (let i = 0; i < w; i++) { const n = vnoise(i * 0.14 + 7) * 11 + 5; if (j > h - n) px(x + i, y + j, j > h - n + 2 ? '#c4e0f2' : '#f4fbff'); else if (hash2(i, j) < 0.03) px(x + i, y + j, '#b4d6ee'); } for (let i = 0; i < w; i++) { const n = Math.floor(Math.pow(hash(i * 0.9 + 2), 3) * 7) + 1; rect(x + i, y, 1, n, '#e8f6ff'); } for (const [a, s] of [[4, 9], [w - 13, 11]]) { rect(x + a, f - s, s, s, '#a8d8f0'); rect(x + a, f - s, s, 1, '#f4fcff'); rect(x + a, f - s, 1, s, '#d8f0fc'); rect(x + a + 2, f - s + 3, 1, 3, '#f4fcff'); } },
+  den(x, y, w, h, f) { rect(x, y, w, h, '#7ca46a'); for (let i = 1; i < w; i += 4) { const c = hash(i + x) < 0.5 ? '#94c078' : '#a8d088'; rect(x + i, y, 2, h, c); for (let j = Math.floor(hash(i) * 7); j < h; j += 7) rect(x + i, y + j, 2, 1, '#5e8a50'); if (hash(i * 3) < 0.6) { const j = Math.floor(hash(i * 5) * 16) + 3; line(x + i + 2, y + j, x + i + 5, y + j - 2, '#5e9a4a'); } } ellipse(x + w / 2, f - 1, 15, 1, '#c86a5a'); },
+  cats(x, y, w, h, f) { for (let j = 0; j < h; j++) rect(x, y + j, w, 1, mixHex('#f0a860', '#f8d890', j / h)); disc(x + 9, y + 11, 5, '#fff0b8'); rect(x, f - 6, w, 6, '#c8a04e'); for (let i = 0; i < w; i++) if (hash(i * 2.7) < 0.5) rect(x + i, f - 6 - Math.floor(hash(i) * 3), 1, 3, '#b08a3e'); rect(x + 30, y + 10, 1, 14, '#6a4a30'); ellipse(x + 30, y + 9, 8, 2, '#7a8a40'); ellipse(x + 27, y + 7, 5, 1, '#8a9a4a'); rect(x + 3, f - 3, 14, 3, '#a83a4a'); rect(x + 3, f - 3, 14, 1, '#d85a68'); },
+  farm(x, y, w, h, f) { rect(x, y, w, h, '#a84438'); for (let i = 0; i < w; i += 5) rect(x + i, y, 1, h, '#8c342c'); const cx = x + w / 2; line(x + 2, y + 2, x + 20, y + h - 2, '#f0e4d4', 1); line(x + 20, y + 2, x + 2, y + h - 2, '#f0e4d4', 1); rect(x + 2, y + 2, 19, 1, '#f0e4d4'); rect(x + 30, y + 5, 11, 9, '#f0e4d4'); rect(x + 31, y + 6, 9, 7, '#8ac4e8'); rect(x + 35, y + 6, 1, 7, '#f0e4d4'); rect(x + 31, y + 9, 9, 1, '#f0e4d4'); hay(x + w - 15, f, 15, 8); rect(x + 1, f - 3, 15, 3, '#7a4a2a'); rect(x + 1, f - 3, 15, 1, '#a87040'); rect(x + 3, f - 4, 11, 1, '#e8c858'); },
+  jungle(x, y, w, h, f) { rect(x, y, w, h, '#3e7a50'); for (let i = 0; i < 26; i++) ellipse(x + hash(i) * w, y + hash(i * 3.1) * h, 3 + hash(i * 7) * 2, 2, i % 2 ? '#4a8c58' : '#357048'); rect(x, y + 4, w, 2, '#7a5030'); rect(x, y + 4, w, 1, '#9a6a40'); for (let i = 3; i < w; i += 9) { const l = 5 + hash(i) * 10; for (let k = 0; k < l; k++) px(x + i + Math.sin(k * 0.6) * 1.2, y + 5 + k, k % 3 ? '#6ab850' : '#8ad468'); } rect(x + w - 11, f - 3, 9, 3, '#a86a3a'); for (const [a, b] of [[-10, 5], [-7, 6], [-5, 5]]) { line(x + w + a, f - b, x + w + a + 1, f - b + 2, '#ffd84a'); } },
+  nook(x, y, w, h, f) { planks(x, y, w, h, '#76609a', '#64508a', '#8068a4', 5); for (let i = 4; i < w; i += 9) for (let j = 6; j < h - 6; j += 9) { px(x + i, y + j, '#c8a8e8'); px(x + i - 1, y + j, '#a88ad0'); px(x + i + 1, y + j, '#a88ad0'); px(x + i, y + j - 1, '#a88ad0'); px(x + i, y + j + 1, '#a88ad0'); } ellipse(x + 11, f - 2, 9, 2, '#d8708a'); ellipse(x + 11, f - 3, 7, 1, '#f49ab0'); rect(x + w - 11, f - 9, 9, 9, '#8a5a34'); rect(x + w - 12, f - 10, 11, 1, '#b07a48'); disc(x + w - 7, f - 12, 1, '#e0523e'); },
+};
+function buildArk() {
+  arkBack = mk(AW, AH); arkFront = mk(AW, AH); arkLayer = mk(AW, AH); arkCtx = arkLayer.getContext('2d'); arkCtx.imageSmoothingEnabled = false; LAMPS = [];
+  withCtx(arkBack, () => {
+    // hull: outer planks, with the near side cut away
+    for (let y = 74; y < 166; y++) {
+      const l = Math.round(y < 86 ? 14 - (86 - y) * 0.5 : hullL(y)), r = Math.round(y < 86 ? 287 + (86 - y) * 0.6 : hullR(y));
+      const k = (y - 74) % 5, c = y > 159 ? (y > 162 ? '#6a2c22' : '#8a3a2a') : k === 0 ? W2 : k === 1 ? W3 : W1;
+      if (y < 86) { rect(l, y, 9, 1, c); rect(r - 9, y, 10, 1, c); px(l - 1, y, INK); px(r + 1, y, INK); px(l + 9, y, INK); px(r - 10, y, INK); } else { rect(l, y, r - l + 1, 1, c); px(l - 1, y, INK); px(r + 1, y, INK); }
+    }
+    { const l = Math.round(hullL(165)), r = Math.round(hullR(165)); rect(l, 166, r - l + 1, 1, INK); }
+    // stern and bow posts
+    rect(6, 71, 12, 3, W2); rect(6, 70, 12, 1, W5); rect(5, 69, 14, 1, INK); rect(284, 71, 13, 3, W2); rect(284, 70, 13, 1, W5); rect(283, 69, 15, 1, INK);
+    disc(293, 65, 3, INK); disc(293, 65, 2, '#e8b84a'); px(292, 64, '#fff0b0'); disc(10, 65, 3, INK); disc(10, 65, 2, '#e8b84a'); px(9, 64, '#fff0b0');
+    // cabins
+    for (const [name, [d, x0, x1]] of Object.entries(CABINS)) if (THEMES[name]) { const f = FLOOR[d] + 1, y = f - DECKH; ctx.save(); ctx.beginPath(); ctx.rect(x0, y, x1 - x0, DECKH); ctx.clip(); THEMES[name](x0, y, x1 - x0, DECKH, f); for (let i = 0; i < 3; i++) { ctx.globalAlpha = 0.22 - i * 0.06; rect(x0, y + i, x1 - x0, 1, '#000000'); rect(x0 + i, y, 1, DECKH, '#000000'); } ctx.globalAlpha = 1; ctx.restore(); }
+    // the ladder shaft
+    for (const d of [1, 2]) { planks(112, FLOOR[d] + 1 - DECKH, 13, DECKH, '#5e402c', '#4e3424', null, 9); }
+    // decks: thick floor boards with a lit top edge
+    for (const d of [0, 1, 2]) { const f = FLOOR[d] + 1, l = d ? Math.round(hullL(f)) + 3 : 14, r = d ? Math.round(hullR(f)) - 3 : 287; rect(l, f, r - l, 4, W1); rect(l, f, r - l, 1, W5); rect(l, f + 3, r - l, 1, W4); for (let x = l + 5; x < r; x += 13) px(x, f + 2, W4); }
+    // the cut edge of the hull around the cabins, posts between them
+    for (const d of [1, 2]) { const f = FLOOR[d] + 1; for (const [n, [dd, x0, x1]] of Object.entries(CABINS)) if (dd === d) { rect(x0 - 2, f - DECKH, 2, DECKH, W3); rect(x0 - 2, f - DECKH, 1, DECKH, W5); rect(x1, f - DECKH, 2, DECKH, W2); rect(x1 + 1, f - DECKH, 1, DECKH, W4); } }
+    for (const y of [FLOOR[1] + 1 - DECKH - 1, FLOOR[2] + 1 - DECKH - 1]) rect(Math.round(hullL(y)) + 4, y, Math.round(hullR(y) - hullL(y)) - 8, 1, W4);
+    // hatch and ladder through both decks
+    rect(113, 86, 11, 6, '#3a261a'); rect(113, 118, 11, 6, '#3a261a');
+    for (const [a, b] of [[80, 118], [116, 150]]) { rect(114, a, 1, b - a + 1, '#c8925a'); rect(122, a, 1, b - a + 1, '#a87244'); for (let y = a + 2; y < b; y += 4) rect(115, y, 7, 1, '#d8a468'); }
+    // giraffe tower: a stall with no roof, because of course
+    planks(66, 62, 44, 25, '#c08a4c', '#a87238', '#cc9858', 4, 6); rect(65, 60, 46, 2, W2); rect(65, 60, 46, 1, W5); rect(65, 59, 46, 1, INK); hay(80, 87, 24, 6);
+    // Noah's cabin
+    planks(110, 56, 88, 31, '#e0b878', '#cc9e5c', '#e8c48a', 6, 6);
+    rect(197, 56, 2, 31, W2); rect(110, 56, 2, 31, W2); rect(111, 56, 1, 31, W3);
+    for (let i = 0; i <= 17; i++) { const x0 = 106 + i * 1.6, x1 = 203 - i * 1.6; rect(x0, 56 - i, x1 - x0, 1, i % 4 === 3 ? '#8c3c30' : i % 4 === 0 ? '#c86450' : '#b04e3e'); for (let x = Math.ceil(x0) + (Math.floor(i / 4) % 2) * 4; x < x1; x += 8) px(x, 56 - i, '#8c3c30'); px(x0 - 1, 56 - i, INK); px(x1, 56 - i, INK); }
+    rect(133, 38, 43, 1, INK); rect(104, 57, 101, 1, INK); rect(105, 56, 99, 1, '#e0806a');
+    // gable window, dove cote, chimney
+    disc(154, 47, 4, INK); disc(154, 47, 3, '#8ac4e8'); rect(154, 44, 1, 7, '#5a3520'); rect(151, 47, 7, 1, '#5a3520');
+    rect(181, 34, 7, 12, INK); rect(182, 35, 5, 11, '#a8a0a0'); rect(182, 38, 5, 1, '#8a8284'); rect(182, 42, 5, 1, '#8a8284'); rect(180, 33, 9, 2, INK);
+    rect(137, 28, 11, 10, INK); rect(138, 30, 9, 8, '#f4ecdc'); for (let i = 0; i < 5; i++) rect(138 + i, 29 - i, 9 - i * 2, 1, '#5a8ab8'); disc(142, 34, 1, '#4a3a34'); rect(140, 37, 6, 1, W3);
+    // furniture: bed, rug, desk with a map, stove, shelf
+    rect(128, 79, 24, 5, '#8a5a34'); rect(128, 84, 2, 3, W4); rect(150, 84, 2, 3, W4); rect(127, 73, 2, 14, W2); rect(130, 76, 7, 4, '#ffffff'); rect(130, 79, 7, 1, '#d8d8e4');
+    rect(172, 78, 18, 2, '#8a5a34'); rect(173, 80, 2, 7, W4); rect(187, 80, 2, 7, W4); rect(175, 75, 10, 3, '#f8ecc8'); line(176, 77, 183, 75, '#c86450'); rect(186, 74, 1, 4, '#4a8ad0'); px(186, 73, '#ffffff');
+    rect(155, 67, 14, 1, W2); rect(157, 63, 2, 4, '#5a8ab8'); rect(159, 62, 2, 5, '#c86450'); rect(161, 64, 2, 3, '#e8b84a'); disc(166, 65, 1, '#6ab850'); rect(172, 62, 12, 9, W2); rect(173, 63, 10, 7, '#8ac4e8'); rect(178, 63, 1, 7, W2); rect(173, 66, 10, 1, W2);
+    ellipse(160, 86, 9, 1, '#5a8ab8');
+    // rails
+    for (const [a, b] of [[18, 65], [199, 284]]) { rect(a, 76, b - a, 1, W5); rect(a, 77, b - a, 1, W2); for (let x = a + 2; x < b; x += 8) rect(x, 77, 2, 10, W2); }
+    // lanterns
+    lamp(54, 91); lamp(97, 91); lamp(140, 91); lamp(209, 91); lamp(255, 91); lamp(78, 123); lamp(160, 123); lamp(228, 123); lamp(163, 57); lamp(121, 57);
+    rect(270, 62, 1, 25, W2); rect(266, 61, 5, 1, W2); lamp(266, 61); rect(199, 63, 6, 1, W2); lamp(204, 63); rect(20, 62, 1, 25, W2); rect(20, 61, 6, 1, W2); lamp(26, 61);
+  });
+  withCtx(arkFront, () => {
+    // the pool's near wall and the giraffes' half door stand in front of their owners
+    rect(125, 143, 69, 8, '#3a8a94'); rect(125, 142, 69, 1, '#d8f4f0'); rect(125, 143, 69, 1, '#68bcc0'); for (let x = 129; x < 194; x += 8) rect(x, 144, 1, 7, '#2f7680'); 
+    planks(66, 74, 44, 13, '#c89252', '#ac783c', '#d8a262', 8, 4); rect(66, 73, 44, 1, W5); rect(66, 74, 2, 13, W2); rect(105, 61, 5, 1, W2); lamp(105, 61); rect(108, 74, 2, 13, W2); line(69, 85, 106, 76, W2); ellipse(88, 80, 3, 2, '#7c4c2a'); px(85, 77, '#7c4c2a'); px(87, 76, '#7c4c2a'); px(89, 76, '#7c4c2a'); px(91, 77, '#7c4c2a');
+  });
+  TUB = [126, 193, 141];
+}
+const arkXY = (x, y) => [AX + x, AY + y + ship.y + (x - 150) * ship.slope];
+const fromScreen = (x, y) => [x - AX, y - AY - ship.y - (x - AX - 150) * ship.slope];
+function updateShip(dt) {
+  const s = world.swell, t = world.t;
+  world.kick *= Math.exp(-dt * 1.2);
+  const y = (Math.sin(t * 0.95) * 1.5 + Math.sin(t * 0.57 + 1) * 1.1) * s, sl = (Math.sin(t * 0.72 + 0.6) * 0.0085 + Math.sin(t * 1.13) * 0.004) * s + Math.sin(t * 4) * world.kick * 0.03;
+  ship.y = lerp(ship.y, y + (world.aground ? -1 : 0), 1 - Math.exp(-dt * 4)); ship.slope = lerp(ship.slope, clamp(sl, -0.06, 0.06), 1 - Math.exp(-dt * 4));
+}
+
+// ---------------------------------------------------------------- everybody aboard
+let cast = [], noah, wife, son, bird;
+class Actor {
+  constructor(o) { Object.assign(this, { x: 60, deck: 0, up: 0, f: 1, pose: 'stand', anim: rand(0, 3), emotes: [], brain: null, busy: false, walking: false, hop: 0, home: null, z: 0, hidden: false, out: null, fem: false, baby: false, blink: rand(1, 5), spd: 9, bob: 0, wear: null, dx: 0 }, o); }
+  emote(n, d = 2) { if (!this.hidden) this.emotes = [{ name: n, t: 0, dur: d }]; }
+  say(s, col) { if (!s) return; const [x, y] = this.top(); addPopup(s, x, y - 7, col); }
+  spr() {
+    let p = this.pose; if (this.walking) p = 'w' + Math.floor(this.anim * (this.spd > 20 ? 11 : 6)) % 4; else if (p === 'stand' && this.blink < 0.12) p = 'blink';
+    return this.L ? folk(this.L, p) : animal(this.sp, p, this.fem, this.baby);
+  }
+  feet() { return this.out ? [this.out.x, this.out.y - this.hop] : arkXY(this.x + this.dx, FLOOR[this.deck] + 1 - this.up - this.hop + (this.z ? 1 : 0) - (this.sp === 'giraffe' && this.home === 'tower' && this.deck === 0 && this.x > 66 && this.x < 110 ? 9 : 0)); }
+  top() { if (this.sp === 'sloth' && this.home === 'jungle') return arkXY(this.x, FLOOR[1] - DECKH + 12); const s = this.spr(), [x, y] = this.feet(); return [x + this.f * (s.w / 2 - s.ax) * 0.5, y - s.ay]; }
+  update(dt) {
+    this.anim += dt; this.blink -= dt; if (this.blink < 0) this.blink = rand(1.5, 6);
+    for (const m of this.emotes) m.t += dt; if (this.emotes.length && this.emotes[0].t >= this.emotes[0].dur) this.emotes = [];
+    if (this.pose === 'sleep' && !this.busy && chance(dt * 0.045)) { const [x, y] = this.top(); addPopupIcon('z', x, y); }
+    if (this.brain) { let r; try { r = this.brain.next(dt); } catch (e) { console.error('actor', e); r = { done: true }; } if (r.done) this.brain = null; }
+  }
+}
+const DIET = { elephant: 'hay', rhino: 'hay', hippo: 'melon', croc: 'fish', duck: 'bread', polar: 'fish', penguin: 'fish', panda: 'bamboo', bear: 'honey', lion: 'steak', tiger: 'steak', pig: 'apple', sheep: 'hay', cow: 'hay', monkey: 'banana', sloth: 'leaf', fox: 'steak', skunk: 'apple', cat: 'fish', dog: 'bone', mouse: 'cheese', zebra: 'hay', camel: 'hay', kangaroo: 'leaf', ostrich: 'apple', giraffe: 'leaf', flamingo: 'shrimp', tortoise: 'lettuce', peacock: 'bread', rabbit: 'carrot', snail: 'lettuce', unicorn: 'cake' };
+const FOOD = {
+  hay: (x, y) => { rect(x - 2, y - 2, 5, 3, '#e8c858'); px(x - 1, y - 3, '#f4e08a'); px(x + 2, y - 3, '#c89a38'); }, melon: (x, y) => { disc(x, y - 1, 2, '#3a9a4a'); px(x - 1, y - 2, '#8ad46a'); px(x + 1, y, '#2a7a3a'); }, fish: (x, y) => { rect(x - 2, y - 1, 4, 2, '#8ab8d8'); px(x + 2, y - 2, '#6a98c0'); px(x + 2, y + 1, '#6a98c0'); px(x - 2, y - 1, INK); },
+  bread: (x, y) => { rect(x - 1, y - 1, 3, 2, '#d8a058'); rect(x - 1, y - 1, 3, 1, '#f0c484'); }, bamboo: (x, y) => { line(x - 2, y, x + 2, y - 2, '#6ab84a'); px(x + 3, y - 3, '#4a9a3a'); }, honey: (x, y) => { rect(x - 1, y - 3, 4, 4, '#e8a030'); rect(x - 1, y - 4, 4, 1, '#f8ecc8'); px(x, y - 2, '#fff0a0'); }, steak: (x, y) => { rect(x - 2, y - 2, 5, 3, '#c8484a'); rect(x - 2, y - 2, 5, 1, '#e87a7a'); px(x + 1, y - 1, '#fff0e8'); },
+  apple: (x, y) => { disc(x, y - 1, 1, '#e0483a'); px(x + 1, y - 3, '#5a9a3a'); }, banana: (x, y) => { px(x - 1, y - 2, '#ffd84a'); rect(x - 1, y - 1, 2, 1, '#ffd84a'); rect(x, y, 3, 1, '#ffd84a'); px(x - 1, y - 3, '#8a6a30'); }, leaf: (x, y) => { rect(x - 1, y - 2, 3, 2, '#6ab84a'); px(x + 2, y - 3, '#4a9a3a'); px(x - 2, y, '#4a9a3a'); }, bone: (x, y) => { rect(x - 2, y - 1, 5, 1, '#fff8e8'); px(x - 2, y - 2, '#fff8e8'); px(x - 2, y, '#fff8e8'); px(x + 2, y - 2, '#fff8e8'); px(x + 2, y, '#fff8e8'); },
+  cheese: (x, y) => { rect(x - 1, y - 1, 4, 2, '#ffd24a'); px(x + 2, y - 2, '#ffd24a'); px(x, y - 1, '#d89a2a'); }, shrimp: (x, y) => { px(x - 1, y - 1, '#ff9a8a'); px(x, y - 2, '#ff9a8a'); px(x + 1, y - 1, '#ff7a7a'); px(x + 1, y, '#ff7a7a'); }, lettuce: (x, y) => { disc(x, y - 1, 2, '#8ad46a'); px(x, y - 1, '#d8f4b0'); px(x - 1, y, '#5ab04a'); }, carrot: (x, y) => { line(x - 2, y, x + 1, y - 1, '#f08a34'); px(x + 2, y - 2, '#5ab04a'); px(x + 2, y - 3, '#5ab04a'); }, cake: (x, y) => { rect(x - 2, y - 2, 5, 3, '#ffd8e8'); rect(x - 2, y - 2, 5, 1, '#ff8ac0'); px(x, y - 3, '#e0483a'); },
+  boot: (x, y) => { rect(x - 1, y - 3, 2, 4, '#6a4a34'); rect(x + 1, y, 2, 1, '#6a4a34'); }, olive: (x, y) => { line(x - 2, y - 1, x + 2, y - 2, '#5a8a3a'); px(x - 1, y - 2, '#6ab84a'); px(x + 1, y - 3, '#6ab84a'); px(x, y, '#6ab84a'); }, card: (x, y) => { rect(x - 2, y - 2, 5, 3, '#fff8e8'); rect(x - 1, y - 1, 2, 1, '#4aa8e0'); px(x + 2, y - 2, '#e0483a'); }, shades: (x, y) => { rect(x - 2, y - 1, 2, 2, '#1a1a2a'); rect(x + 1, y - 1, 2, 2, '#1a1a2a'); px(x, y - 1, '#1a1a2a'); }, pineapple: (x, y) => { rect(x - 1, y - 2, 3, 3, '#f0b83a'); px(x, y - 1, '#c88a2a'); px(x, y - 3, '#4a9a3a'); px(x - 1, y - 4, '#4a9a3a'); px(x + 1, y - 4, '#4a9a3a'); },
+};
+function* wait(s) { while (s > 0) s -= yield; }
+function* until(fn, max = 60) { while (!fn() && max > 0) max -= yield; }
+function* all(...gens) { let gs = gens.map(g => { g.next(0); return { g, done: false }; }); gs = gens.map(g => ({ g, done: false })); while (gs.some(x => !x.done)) { const dt = yield; for (const x of gs) if (!x.done) x.done = !!x.g.next(dt).done; } }
+function* walkTo(a, x, spd) {
+  const old = a.spd; if (spd) a.spd = spd; a.walking = true; let guard = 40;
+  while (Math.abs(a.x - x) > 0.6 && guard > 0) { const dt = yield, d = x - a.x; guard -= dt; a.f = Math.sign(d); a.x += Math.sign(d) * Math.min(Math.abs(d), a.spd * dt); }
+  a.walking = false; a.spd = old;
+}
+function* go(a, deck, x, spd) {
+  while (a.deck !== deck) { yield* walkTo(a, LAD, spd); yield* climb(a, a.deck + Math.sign(deck - a.deck), spd); }
+  yield* walkTo(a, x, spd);
+}
+function* climb(a, deck, spd = 14) {
+  const from = FLOOR[a.deck], to = FLOOR[deck]; let k = 0; a.walking = true;
+  while (k < 1) { k = Math.min(1, k + (yield) * Math.max(12, spd || 14) / 32); a.up = (from - to) * k; }
+  a.deck = deck; a.up = 0; a.walking = false;
+}
+function* hops(a, n = 2, h = 4, s = 0.3) { for (let i = 0; i < n; i++) { let t = 0; while (t < s) { t += yield; a.hop = Math.sin(Math.min(1, t / s) * Math.PI) * h; } a.hop = 0; } }
+const mate = a => cast.find(b => b !== a && b.pair === a.pair);
+const bounds = a => { const c = CABINS[a.home], s = a.L ? 6 : animal(a.sp, 'stand', a.fem, a.baby).w * 0.36; return [c[1] + s, Math.max(c[1] + s + 1, c[2] - s)]; };
+const slotX = (a, j = 0) => { const [l, r] = bounds(a); return clamp(lerp(l, r, a.slot) + rand(-j, j), l, r); };
+const inPool = a => a.home === 'pool' && a.deck === 2 && a.x > 124 && a.x < 196;
+const free = a => !a.busy && !a.hidden && !a.out;
+function* animalLife(a) {
+  if (a.deck !== CABINS[a.home][0] || a.x < CABINS[a.home][1] || a.x > CABINS[a.home][2]) { const [l, r] = bounds(a); yield* go(a, CABINS[a.home][0], slotX(a, 3), 22); }
+  const [l, r] = bounds(a), m = mate(a), slow = a.sp === 'sloth' || a.sp === 'tortoise' || a.sp === 'snail';
+  if (isNight() && chance(0.9)) { yield* walkTo(a, slotX(a), slow ? 3 : 8); a.f = a.slot < 0.5 ? 1 : -1; a.pose = 'sleep'; yield* wait(rand(20, 60)); a.pose = 'stand'; if (isNight() && chance(0.7)) return; yield* wait(1); }
+  if (a.sp === 'sloth') { a.pose = chance(0.3) ? 'up' : 'stand'; if (chance(0.25)) a.say(soundOf('sloth')); yield* walkTo(a, slotX(a, 6), 1.5); yield* wait(rand(6, 14)); return; }
+  const act = weighted({ stand: 3, wander: 3.4, eat: 1.8, mate: m && free(m) && m.deck === a.deck ? 1 : 0, call: 0.45, nap: 0.35, happy: 0.5 });
+  if (act === 'wander') yield* walkTo(a, chance(0.75) ? slotX(a, 9) : clamp(a.x + rand(-26, 26), l, r), slow ? 2.5 : rand(6, 11));
+  else if (act === 'eat') { a.pose = 'eat'; yield* wait(rand(2, 5)); a.pose = 'stand'; }
+  else if (act === 'mate') { a.f = Math.sign(m.x - a.x) || 1; if (free(m) && !m.walking) m.f = -a.f; yield* wait(0.6); if (chance(0.5)) a.emote('heart'); yield* wait(2); }
+  else if (act === 'call') { a.pose = 'up'; a.say(soundOf(a.sp)); yield* wait(1.6); a.pose = 'stand'; }
+  else if (act === 'nap') { a.pose = 'sleep'; yield* wait(rand(8, 18)); a.pose = 'stand'; }
+  else if (act === 'happy') { a.pose = 'up'; if (!slow && a.sp !== 'elephant' && a.sp !== 'rhino' && a.sp !== 'hippo') yield* hops(a, 2, 2.5); else yield* wait(1.4); a.pose = 'stand'; }
+  yield* wait(rand(1, 5));
+}
+const SPOTS = { noah: [[0, 256], [0, 180], [0, 210], [1, 160], [0, 40], [2, 90]], wife: [[0, 188], [1, 40], [0, 165], [2, 180], [1, 210], [0, 230]], son: [[0, 276], [2, 240], [0, 30], [1, 250], [2, 60], [1, 90]] };
+function* folkLife(a) {
+  if (isNight() && a !== son) { yield* go(a, 0, a === noah ? 148 : 144, 16); a.hidden = true; a.abed = true; yield* until(() => !isNight(), 1e9); a.abed = false; a.hidden = false; a.x = 160; yield* wait(2); return; }
+  const [d, x] = isNight() ? [0, 262] : pick(SPOTS[a.L.id]); yield* go(a, d, x + rand(-5, 5), 14);
+  if (isNight()) { a.pose = 'staff'; yield* wait(rand(20, 50)); a.pose = 'stand'; return; }
+  const act = weighted(a === noah ? { list: 2, staff: 2, think: 1, wave: 0.6, stand: 1 } : a === wife ? { sweep: 2, stand: 1.5, wave: 0.7, pet: 2 } : { sweep: 1.4, hammer: 1.6, stand: 1, wave: 0.7, pet: 1.6 });
+  if (act === 'sweep' || act === 'hammer') { for (let i = 0; i < 9; i++) { a.pose = act + i % 2; yield* wait(0.35); } }
+  else if (act === 'wave') { for (let i = 0; i < 8; i++) { a.pose = 'wave' + i % 2; yield* wait(0.22); } }
+  else if (act === 'pet') { const t = nearest(a.x, a.deck); if (t) { a.f = Math.sign(t.x - a.x) || 1; a.pose = 'hold'; t.emote('heart'); } yield* wait(2.4); }
+  else { a.pose = act; yield* wait(rand(4, 9)); }
+  a.pose = 'stand'; yield* wait(rand(2, 7));
+}
+// room for each member of a cabin when everybody slides about, so nobody ends up inside a cabin-mate
+function lane(a) { const m = cast.filter(b => b.home === a.home && b.sp !== 'sloth' && !b.extra).sort((p, q) => p.slot - q.slot), i = Math.max(0, m.indexOf(a)), [l, r] = bounds(a), g = Math.min(animal(a.sp, 'stand').w * 0.62, (r - l) / Math.max(1, m.length - 0.6)); return [l + i * g, Math.max(l + i * g + 1, r - (m.length - 1 - i) * g)]; }
+function nearest(x, deck, ok = () => true, r = 40) { let best = null, bd = r; for (const a of cast) if (!a.L && a.deck === deck && free(a) && ok(a)) { const d = Math.abs(a.x - x); if (d < bd) { bd = d; best = a; } } return best; }
+function makeCast() {
+  cast = []; let pair = 0;
+  for (const [home, [deck, , , who]] of Object.entries(CABINS)) for (const sp of pick(who)) { pair++; for (const fem of [false, true]) { const a = new Actor({ sp, home, deck, fem, pair, z: cast.length % 2 }); cast.push(a); } }
+  for (const home of Object.keys(CABINS)) { const l = cast.filter(a => a.home === home).sort((a, b) => a.fem - b.fem || (a.fem ? b.pair - a.pair : a.pair - b.pair)); l.forEach((a, i) => { a.slot = l.length > 1 ? i / (l.length - 1) : 0.5; a.x = slotX(a, 2); a.f = a.slot < 0.5 ? 1 : -1; }); }
+  noah = new Actor({ L: FOLK.noah, x: 250, deck: 0 }); wife = new Actor({ L: FOLK.wife, x: 184, deck: 0 }); son = new Actor({ L: FOLK.son, x: 236, deck: 1 });
+  cast.push(noah, wife, son);
+  bird = { x: 143, y: 27, f: 1, pose: 'sit', leaf: false, busy: false, hidden: false, t: 0 };
+}
+const animals = f => cast.filter(a => !a.L && !a.extra && (!f || f(a)));
+const pairOf = sp => cast.filter(a => a.sp === sp && !a.extra);
+const has = (...sps) => sps.find(s => pairOf(s).length);
+
+// ---------------------------------------------------------------- sky, sea
+const scene = { stars: [], clouds: [], gulls: [] };
+function drawSky() {
+  const n = world.night, d = world.dusk, g = Math.min(1, world.cloud);
+  let top = mixRgb([66, 150, 226], [10, 14, 44], n), bot = mixRgb([196, 232, 246], [44, 56, 112], n);
+  top = mixRgb(top, [104, 84, 160], d * 0.5); bot = mixRgb(bot, [255, 172, 118], d * 0.9);
+  top = mixRgb(top, mixRgb([84, 98, 122], [20, 24, 42], n), g * 0.85); bot = mixRgb(bot, mixRgb([158, 172, 186], [44, 50, 74], n), g * 0.85);
+  const gl = smooth(0.5, 1, world.rain) * (1 - n * 0.6); top = mixRgb(top, [46, 54, 78], gl * 0.75); bot = mixRgb(bot, [104, 118, 136], gl * 0.7);
+  const step = 2; for (let y = 0; y < HOR; y += step) { const k = clamp(Math.round((y / HOR + (bayer(y >> 1, y) - 0.5) * 0.03) * 40) / 40, 0, 1); ctx.fillStyle = rgbStr(mixRgb(top, bot, Math.pow(k, 0.85))); ctx.fillRect(0, y, W, step); }
+  world.skyBot = bot;
+  if (n > 0.3) { const a = (n - 0.3) / 0.7 * (1 - g); for (const s of scene.stars) { const tw = 0.55 + 0.45 * Math.sin(world.t * 1.3 + s.ph); if (tw * a > 0.3) { px(s.x, s.y, tw * a > 0.75 ? '#ffffff' : '#8e98d0'); if (s.big && tw * a > 0.85) { px(s.x - 1, s.y, '#8e98d0'); px(s.x + 1, s.y, '#8e98d0'); px(s.x, s.y - 1, '#8e98d0'); px(s.x, s.y + 1, '#8e98d0'); } } } }
+  const arc = p => [W * (0.06 + 0.88 * p), HOR - 6 - Math.sin(Math.PI * clamp(p, 0, 1)) * (HOR - 26)];
+  world.sunXY = world.moonXY = null;
+  const sp = world.sunP; if (sp > -0.06 && sp < 1.06 && g < 0.85) { const [x, y] = arc(sp); ctx.globalAlpha = (1 - g) * 0.35; disc(x, y, 13, '#fff4c8'); ctx.globalAlpha = 1 - g; disc(x, y, 10, d > 0.3 ? '#ffc890' : '#fff0b8'); disc(x, y, 8, d > 0.3 ? '#ffae70' : '#fffbe4'); ctx.globalAlpha = 1; world.sunXY = [x, y]; }
+  const mp = world.moonP; if (mp < 1.06 && n > 0.3) { const [x, y] = arc(mp); ctx.globalAlpha = clamp((n - 0.3) * 2, 0, 1) * (1 - g * 0.85); disc(x, y, 7, '#f6f2de'); px(x - 2, y - 2, '#dcd6be'); rect(x + 1, y + 2, 2, 1, '#dcd6be'); px(x + 3, y - 2, '#dcd6be'); rect(x - 4, y + 1, 2, 2, '#dcd6be'); ctx.globalAlpha = 1; world.moonXY = [x, y]; }
+  if (world.rainbow > 0.01) { const cx = AX + 150, cy = HOR + 26, R = Math.min(W * 0.47, HOR - 4); ctx.save(); ctx.beginPath(); ctx.rect(0, 0, W, HOR); ctx.clip(); ['#ff6a6a', '#ffa850', '#ffe86a', '#7ad87a', '#6ab0ff', '#a07aff'].forEach((c, i) => { ctx.globalAlpha = world.rainbow * 0.5; ctx.fillStyle = c; const r1 = R - i * 3, r0 = r1 - 3; for (let y = Math.max(0, Math.floor(cy - r1)); y < HOR; y++) { const dy = cy - y, xo = Math.sqrt(Math.max(0, r1 * r1 - dy * dy)), xi = Math.sqrt(Math.max(0, r0 * r0 - dy * dy)); const a = Math.round(xo), b = Math.round(xi); if (a > b) { ctx.fillRect(Math.round(cx) - a, y, a - b, 1); ctx.fillRect(Math.round(cx) + b, y, a - b, 1); } } }); ctx.restore(); ctx.globalAlpha = 1; }
+  const wht = mixRgb(mixRgb([255, 255, 255], [70, 78, 122], n), [255, 214, 190], d * 0.6), gr = mixRgb(mixRgb([112, 124, 146], [68, 76, 98], gl), [36, 42, 66], n);
+  for (const c of scene.clouds) { const k = c.storm ? smooth(0.2, 0.85, g) : 1, a = c.storm ? 1 : 1 - world.starry; if (k < 0.03 || a < 0.03) continue; const cy = c.y - (1 - k) * 34, col = mixRgb(wht, gr, g * (c.storm ? 0.95 : 0.7)), sh = c.storm ? mixRgb(col, [20, 26, 48], 0.22) : mixRgb(col, mixRgb([150, 176, 214], [24, 30, 60], n), 0.45); ctx.globalAlpha = a; const cs = rgbStr(col), ss = rgbStr(sh); for (const [dx, dy, r] of c.puffs) ellipse(c.x + dx, cy + dy + 2, r * 1.6, r * 0.85, ss); for (const [dx, dy, r] of c.puffs) ellipse(c.x + dx, cy + dy, r * 1.5, r * 0.78, cs); ctx.globalAlpha = 1; }
+}
+function seaCols(y) {
+  const n = world.night, g = world.cloud, k = (y - HOR) / (H - HOR), sky = world.skyBot || [180, 210, 230];
+  const deep = mixRgb(mixRgb([44, 128, 178], [12, 30, 66], n), [56, 88, 104], g * 0.55), near = mixRgb(mixRgb([26, 98, 150], [8, 22, 52], n), [30, 54, 72], g * 0.6);
+  return mixRgb(mixRgb(sky, deep, clamp(k * 6 + 0.25, 0, 1)), near, k);
+}
+function drawSea(front) {
+  const y0 = front ? WL + 2 : HOR, y1 = front ? H : WL + 2;
+  for (let y = y0; y < y1; y++) {
+    const k = (y - HOR) / (H - HOR), base = seaCols(y);
+    ctx.fillStyle = rgbStr(base); ctx.fillRect(0, y, W, 1);
+    const f = lerp(0.3, 0.055, Math.sqrt(k)), P = TAU / f, ph = hash(y * 3.7) * TAU, shift = (world.dist * (0.25 + k * 1.1) + world.t * (3 + hash(y) * 5)) % P;
+    const thr = 0.88 - world.swell * 0.045 + (hash(y * 1.3) - 0.5) * 0.12, len = Math.max(1, 2 * Math.acos(clamp(thr, -1, 1)) / f);
+    const hi = rgbStr(mixRgb(base, [232, 246, 255], (0.18 + k * 0.34) * (1 - world.night * 0.55))), lo = rgbStr(mixRgb(base, [0, 14, 44], 0.16 + k * 0.1));
+    let x = ((Math.PI / 2 - ph) / f - shift) % P; if (x > 0) x -= P;
+    for (; x < W; x += P) { ctx.fillStyle = hi; ctx.fillRect(Math.round(x - len / 2), y, Math.round(len), 1); ctx.fillStyle = lo; ctx.fillRect(Math.round(x - len * 0.2 + P * 0.5), y, Math.round(len * 1.3), 1); }
+  }
+  if (!front) {
+    const src = world.night > 0.5 ? world.moonXY : world.sunXY;
+    if (src) { const a = 1 - world.cloud; for (let y = HOR + 1; y < WL; y++) { if (hash2(y, Math.floor(world.t * 5)) < 0.5) continue; const k = (y - HOR) / (WL - HOR), w = 2 + k * 9; ctx.globalAlpha = 0.55 * (1 - k * 0.5) * a; rect(src[0] - w / 2 + Math.sin(y * 1.3 + world.t * 2) * (1 + k * 4), y, w * (0.4 + hash2(y, Math.floor(world.t * 5) + 9) * 0.6), 1, world.night > 0.5 ? '#f0ecd0' : world.dusk > 0.3 ? '#ffc898' : '#fff8dc'); } ctx.globalAlpha = 1; }
+    return;
+  }
+  // big seas: rolling crests with foam on top, only when the swell is up
+  const amp = (world.swell - 1.5) * 2.2; if (amp > 0.2) for (let j = 0; j < 3; j++) { const yb = WL + 9 + j * (H - WL - 6) / 3, c = seaCols(yb), hi = rgbStr(mixRgb(c, [170, 200, 214], 0.3)), dk = rgbStr(mixRgb(c, [0, 10, 30], 0.3)); for (let x = 0; x < W; x++) { const X = x + world.dist * (0.8 + j * 0.3) + j * 90, w = Math.pow(0.5 + 0.5 * Math.sin(X * 0.052 + world.t * 0.9), 3), y = Math.round(yb - w * amp * (1.6 + j * 0.7)), h = Math.round(w * amp * 1.5); if (h < 1) continue; ctx.fillStyle = hi; ctx.fillRect(x, y, 1, 1); ctx.fillStyle = dk; ctx.fillRect(x, y + 1, 1, h); if (w > 0.62 && hash2(X | 0, Math.floor(world.t * 5) + j) < 0.75) { ctx.fillStyle = '#eef6fa'; ctx.fillRect(x, y - 1, 1, w > 0.85 ? 2 : 1); } } }
+  // reflection of the ark (cabins glow in the water at night), then the foamy waterline
+  const n = world.night, T = Math.floor(world.t * 4);
+  for (let y = WL + 3; y < Math.min(H, WL + 26); y++) { const k = (y - WL) / 26, a = arkXY(46 + k * 10, 0)[0], b = arkXY(256 - k * 10, 0)[0], wob = Math.sin(y * 1.1 + world.t * 2.2) * (1 + k * 5); if (hash2(y, T) < k * 0.6) continue; ctx.globalAlpha = 0.32 * (1 - k); rect(a + wob, y, b - a, 1, n > 0.5 ? '#050a1c' : '#3a2220'); if (n > 0.4) for (const lx of [78, 160, 228]) if (hash2(y + lx, T) > 0.35) { ctx.globalAlpha = 0.5 * (1 - k) * n; const w = 4 + k * 8; rect(arkXY(lx, 0)[0] - w / 2 + wob * 1.4, y, w, 1, '#ffb45a'); } }
+  ctx.globalAlpha = 1;
+  const col = rgbStr(seaCols(WL + 2)), foam = n > 0.5 ? '#a8b8dc' : '#f4fbff';
+  for (let sx = 38; sx < 264; sx++) { const [x] = arkXY(sx, 0), y = Math.round(WL + Math.sin(sx * 0.21 + world.t * 1.9) * 0.9 + Math.sin(sx * 0.5 - world.t * 3.1) * 0.6); rect(x, y, 1, WL + 3 - y, col); const h = hash2(sx, Math.floor(world.t * 6)); if (h < 0.6) px(x, y, foam); if (h < 0.15) px(x, y + 1, foam); }
+}
+
+// ---------------------------------------------------------------- particles, popups, light
+function addPart(x, y, vx, vy, life, col, o = {}) { if (world.parts.length > 700) world.parts.splice(0, 80); world.parts.push(Object.assign({ x, y, vx, vy, life, max: life, col, grav: 0 }, o)); }
+function addPopup(str, x, y, col = '#fffbe8') { const w = textW(str) / 2; world.popups = world.popups.filter(p => p.icon || Math.abs(p.x - x) > w + textW(p.str) / 2 + 2 || Math.abs(p.y - y) > 11); world.popups.push({ str, x, y, t: 0, col, d: clamp(1.1 + str.length * 0.09, 1.5, 4) }); if (world.popups.length > 40) world.popups.shift(); }
+function addPopupIcon(name, x, y) { world.popups.push({ icon: name, x, y, t: 0 }); if (world.popups.length > 40) world.popups.shift(); }
+function splash(x, y, n = 10, big = 1) { for (let i = 0; i < n; i++) addPart(x + rand(-3, 3) * big, y, rand(-20, 20) * big, rand(-50, -20) * big, rand(0.5, 1), chance(0.7) ? '#f0faff' : '#b8dcf0', { grav: 110, water: true }); }
+function drop(food, x, deck, o = {}) { const it = Object.assign({ food, x, y: FLOOR[deck] - 22, deck, vy: 0, vx: 0, t: 0 }, o); world.items.push(it); return it; }
+const glowQ = [];
+function glowAt(x, y, r, col, a) { glowQ.push([x, y, r, col, a]); }
+function flushGlows() { if (!glowQ.length) return; ctx.save(); ctx.globalCompositeOperation = 'lighter'; for (const [x, y, r, col, a] of glowQ) { if (a < 0.02) continue; const g = ctx.createRadialGradient(x, y, 0, x, y, r); g.addColorStop(0, col); g.addColorStop(1, 'rgba(0,0,0,0)'); ctx.globalAlpha = clamp(a, 0, 1); ctx.fillStyle = g; ctx.fillRect(x - r, y - r, r * 2, r * 2); } ctx.restore(); glowQ.length = 0; }
+
+
+// ---------------------------------------------------------------- events: helpers
+function wake(a) { if (a.abed) { a.abed = false; a.hidden = false; a.x = 160; a.deck = 0; } a.pose = 'stand'; a.brain = null; a.walking = false; a.up = 0; a.hop = 0; a.dx = 0; }
+function take(...as) { for (const a of as) { wake(a); a.busy = true; } return as[0]; }
+function extra(sp, o = {}) { const a = new Actor(Object.assign({ sp, extra: true, busy: true, z: 1 }, o)); cast.push(a); return a; }
+function unextra(...as) { cast = cast.filter(a => !as.includes(a)); }
+function* fromHold(a) { a.deck = 2; a.x = LAD; a.sink = 18; while (a.sink > 0) a.sink = Math.max(0, a.sink - (yield) * 16); }
+function* intoHold(a, spd = 24) { yield* go(a, 2, LAD, spd); a.sink = 0; while (a.sink < 30) a.sink += (yield) * 24; a.hidden = true; }
+function seaThing(o) { world.sea.push(o); return o; }
+function unsea(o) { world.sea = world.sea.filter(x => x !== o); }
+function* cheer(who, s = 2) { for (const a of who) { a.pose = a.L ? 'cheer' : 'up'; } let t = 0; while (t < s) { t += yield; for (const a of who) a.hop = Math.max(0, Math.sin(t * 9 + a.anim)) * 2.5; } for (const a of who) { a.hop = 0; a.pose = 'stand'; } }
+function* pose(a, p, s) { a.pose = p; yield* wait(s); a.pose = 'stand'; }
+const lookers = (n = 6) => { const l = animals(a => free(a) && a.pose !== 'sleep' && !inPool(a)).sort(() => Math.random() - 0.5).slice(0, n); take(...l); return l; };
+const face = (as, x) => { for (const a of as) a.f = a.x < x ? 1 : -1; };
+const near = a => a.deck * 100;
+function* flash() { world.lightning = 1; world.shake = 0.5; world.bolt = { t: 0.16, x: rand(W * 0.05, W * 0.95), s: Math.random() * 1000 }; yield* wait(0.2); }
+
+// ---------------------------------------------------------------- events: everyday life
+function* evRollcall() {
+  take(noah); yield* go(noah, 0, 206, 18); noah.f = 1;
+  const homes = Object.keys(CABINS).filter(h => h !== 'tower').sort(() => Math.random() - 0.5).slice(0, 4).sort((a, b) => CABINS[a][0] - CABINS[b][0]), missing = randi(0, 2);
+  let i = 0; for (const h of homes) {
+    const two = animals(a => a.home === h).slice(0, 2); if (two.length < 2) continue; take(...two); const d = CABINS[h][0], side = CABINS[h][1] > LAD ? -1 : 1, x = side < 0 ? CABINS[h][1] - 3 : CABINS[h][2] + 3;
+    yield* go(noah, d, clamp(x, 24, 270), 24); noah.f = Math.sign(cabinMid(h) - noah.x) || 1; face(two, noah.x); noah.pose = 'list'; yield* wait(0.9);
+    if (i === missing) {                                                        // one of them is playing hide and seek
+      const lost = two[1]; lost.hidden = true; noah.pose = 'think'; noah.emote('q', 2.4); two[0].say('1...'); yield* wait(2.2);
+      const gx = noah.x, g = noah; lost.hidden = false; lost.riding = noah; noah.pose = 'list'; lost.f = noah.f; lost.pose = 'up'; const tiny = lost.sp; let t = 0;
+      if (animal(lost.sp, 'stand', lost.fem).h < 21) { while (t < 1.6) { t += yield; lost.x = gx; lost.deck = g.deck; lost.up = 20; } lost.say(soundOf(tiny)); noah.emote('bang'); noah.pose = 'cheer'; yield* wait(1.2); lost.up = 0; yield* hops(lost, 1, 6, 0.4); }
+      else { lost.x = clamp(noah.x - noah.f * 9, 24, 272); lost.f = noah.f; yield* wait(1); lost.say('BOO!'); yield* wait(0.3); noah.emote('bang'); noah.pose = 'cheer'; yield* hops(noah, 1, 7, 0.45); yield* wait(0.8); }
+      lost.riding = null; noah.pose = 'list'; yield* wait(0.5);
+    } else { two[0].pose = 'up'; two[0].say(soundOf(two[0].sp)); yield* wait(0.7); two[1].pose = 'up'; two[1].say(soundOf(two[1].sp)); yield* wait(0.7); }
+    noah.pose = 'tick'; noah.emote('tick', 1.6); yield* wait(1.3); for (const a of two) { a.pose = 'stand'; a.busy = false; } noah.pose = 'stand'; i++;
+  }
+  noah.say('ALL HERE!', '#ffe89a'); yield* cheer([noah], 1.8);
+}
+function* evFeed() {
+  const who = [wife, son]; take(...who); yield* all(go(wife, 0, 186, 24), go(son, 0, 196, 24)); wife.say('DINNER!'); wife.pose = 'wave0'; yield* wait(1);
+  for (const a of animals()) if (a.pose === 'sleep') wake(a);
+  const round = function* (p, homes) { for (const h of homes) {
+    const two = animals(a => a.home === h); take(...two); const [d, x0, x1] = CABINS[h]; yield* go(p, d, clamp(p === wife ? x1 - 6 : x0 + 6, 22, 268), 26); p.f = Math.sign(cabinMid(h) - p.x) || 1; face(two, p.x);
+    const its = []; for (const a of two) { p.pose = 'release'; its.push([a, drop(DIET[a.sp] || 'apple', p.x + p.f * 5, d, { y: FLOOR[d] - 17, vx: (a.x + a.f * 8 - p.x - p.f * 5) * 1.7, vy: -38, keep: true })]); a.pose = 'up'; yield* wait(0.45); p.pose = 'hold'; yield* wait(0.2); }
+    yield* wait(0.6); for (const [a, it] of its) { a.pose = 'eat'; a.f = Math.sign(it.x - a.x) || a.f; it.eat = 2.2; } yield* wait(1.4); for (const a of two) { a.emote('heart'); a.busy = false; a.brain = eatOn(a); } p.pose = 'stand';
+  } };
+  const left = ['tower', 'den', 'cats', 'big', 'stern'], right = ['bow', 'farm', 'jungle', 'nook', 'pool', 'ice'];
+  yield* all(round(wife, left), round(son, right));
+  if (chance(0.5)) { son.emote('sweat'); yield* wait(1); son.say('NEXT TIME YOU DO THE LIONS'); yield* wait(2); }
+}
+function* eatOn(a) { a.pose = 'eat'; yield* wait(1.2); a.pose = 'stand'; }
+const dolphinSpr = i => spr('dolphin' + i, () => { const ang = -Math.PI / 2 + i / 12 * Math.PI, b = new SB(34, 34), c = Math.cos(ang), s = Math.sin(ang), P = (u, v) => [17 + u * c - v * s, 17 + u * s + v * c], bend = (u) => u * u * 0.022; const C = '#8ab8de', S = '#5f90c0', B = '#f4faff';
+  for (let u = -10; u <= 9; u += 0.5) { const r = 3.1 * Math.sqrt(Math.max(0, 1 - ((u - 1) / 11.5) ** 2)); const [x, y] = P(u, bend(u)); b.ell(x, y, r, r, C); const [x2, y2] = P(u, bend(u) + r * 0.6); if (u > -5) b.ell(x2, y2, r * 0.5, r * 0.5, B); }
+  { const [a1, a2] = P(9, bend(9) + 0.6), [b1, b2] = P(12.6, bend(12.6) + 0.4); b.seg(a1, a2, b1, b2, 0.8, C); } { const [x, y] = P(-0.5, -2), [x2, y2] = P(-3, -6); b.seg(x, y, x2, y2, 1, S); } { const [x, y] = P(-10, bend(-10)); for (const d of [-3, 3]) { const [q, w] = P(-13, bend(-13) + d); b.seg(x, y, q, w, 0.8, S); } } { const [x, y] = P(3, 2.4), [q, w] = P(0.6, 5.6); b.seg(x, y, q, w, 0.8, S); } { const [x, y] = P(6.4, bend(6.4) - 0.8); b.set(x, y, INK); } return bake(b.outline('#22304a'), 17, 17); });
+function* evDolphins() {
+  const l = lookers(7), done = []; const dir = 1, jump = function* (x, y, h, len, delay) { yield* wait(delay); const o = seaThing({ front: true, draw() { if (o.t > 0 && o.t < 1) drawSpr(dolphinSpr(clamp(Math.round(o.t * 12), 0, 12)), o.x, o.y); }, t: 0, x, y }); splash(x, y, 8); while (o.t < 1) { o.t += (yield) / 1.05; o.x = x + len * o.t; o.y = y - Math.sin(Math.min(1, o.t) * Math.PI) * h; if (chance(0.3)) addPart(o.x, o.y + 3, rand(-6, 2), 10, 0.4, '#f0faff', { grav: 90 }); } splash(x + len, y, 10); unsea(o); };
+  face(l, 40); for (let r = 0; r < 4; r++) { const x = W * (0.02 + r * 0.24); face(l, x - AX + 20); yield* all(jump(x, H - 13, 27, 44, 0), jump(x - 14, H - 6, 25, 44, 0.24)); if (r === 1) { for (const a of l) a.emote(pick(['heart', 'sparkle', 'bang'])); } if (r === 2) yield* cheer(l, 0.8); }
+  yield* wait(0.5);
+}
+const whaleSpr = (fem) => spr('whale' + fem, () => { const b = new SB(92, 38), C = fem ? '#6f86b8' : '#4f6ea6', S = fem ? '#566c9c' : '#3a5688', B = '#e4ecf4'; b.ell(50, 22, 33, 14, C, S); b.seg(20, 24, 8, 17, 4, C, S); b.seg(8, 16, 2, 9, 2.2, C, S); b.seg(8, 16, 13, 8, 2.2, C, S); b.ell(58, 29, 24, 6, B, '#c4d2e4'); for (let i = 0; i < 5; i++) for (let x = 40 + i; x < 78 - i; x++) if (b.get(x, 27 + i * 2) === B) b.set(x, 27 + i * 2, '#b4c4da'); b.ell(70, 20, 2, 2.2, '#ffffff'); b.set(71, 20, INK); b.set(71, 21, INK); b.set(70, 20, INK); b.set(70, 21, INK); b.line(74, 25, 80, 23, S); b.ell(68, 24.6, 1.6, 0.8, '#f0a0b4'); b.ell(48, 31, 6, 2.6, S); if (fem) { bow(b, 56, 8); bow(b, 57, 9); } return bake(b.outline('#1c2a48'), 46, 36); });
+function* evWhales() {
+  const l = lookers(8), mk1 = (x, f, fem) => seaThing({ front: true, x, y: H + 34, f, spout: 0, draw() {
+    const wl = Math.round(H - 9), S = whaleSpr(fem); ctx.save(); ctx.beginPath(); ctx.rect(0, 0, W, wl); ctx.clip(); drawSpr(S, this.x, this.y, f); ctx.restore();
+    if (this.y < H + 14) for (let i = -40; i < 40; i++) { const h = hash2(i, Math.floor(world.t * 5)); if (h < 0.7) px(this.x + i, wl + Math.sin(i * 0.4 + world.t * 3) * 0.8, h < 0.4 ? '#f4fbff' : '#a8d4ec'); }
+    if (this.spout > 0) { const k = Math.min(1, this.spout * 2.4), sx = this.x + f * 6, top = this.y - 23, h = 20 * k; rect(sx - 1, top - h, 3, h, '#d4eefc'); rect(sx, top - h, 1, h, '#ffffff'); for (let i = 0; i < 40; i++) { const u = (i / 40 + world.t * 1.6) % 1, s = i % 2 ? 1 : -1, X = sx + s * u * 13 * k, Y = top - h + (u * u * 24 - u * 7) * k; rect(X, Y, u < 0.6 ? 2 : 1, 1, i % 3 ? '#ffffff' : '#b8dcf4'); } } } });
+  const a = mk1(W * 0.5 - 62, 1, false), b = mk1(W * 0.5 + 62, -1, true); let t = 0;
+  while (t < 1.8) { const dt = yield; t += dt; const k = smooth(0, 1.8, t); a.y = lerp(H + 34, H - 1, k); b.y = a.y + Math.sin(t) * 1; if (chance(dt * 20)) splash(pick([a, b]).x + rand(-20, 20), H - 6, 3, 0.7); }
+  for (const x of l) x.emote('bang'); world.kick = 0.4; t = 0;
+  while (t < 7) { const dt = yield; t += dt; a.y = H - 1 + Math.sin(t * 1.3) * 1.6; b.y = H - 1 + Math.sin(t * 1.3 + 0.8) * 1.6; a.spout = t > 1 && t < 2.6 ? Math.min(t - 1, 2.6 - t) : 0; b.spout = t > 3 && t < 4.6 ? Math.min(t - 3, 4.6 - t) : 0; if (a.spout > 0 && chance(dt * 30) || b.spout > 0 && chance(dt * 30)) { const w = a.spout > 0 ? a : b; addPart(w.x + rand(-12, 12), w.y - 48, rand(-12, 12), -16, 1.4, '#c8e8f8', { grav: 70 }); } if (t > 5 && !a.h) { a.h = 1; addPopupIcon('heart', a.x + 34, a.y - 32); addPopupIcon('heart', b.x - 34, b.y - 32); yield* cheer(l, 1); } }
+  t = 0; while (t < 2) { t += yield; const k = smooth(0, 2, t); a.y = b.y = lerp(H - 1, H + 40, k); } splash(a.x, H - 4, 12); splash(b.x, H - 4, 12); unsea(a); unsea(b);
+}
+function* evStorm() {
+  world.stormy = true; world.cloudT = 1; take(noah, son); yield* all(go(noah, 0, 190, 22), go(son, 0, 276, 22)); son.f = 1; son.pose = 'point'; son.say('UH OH'); yield* wait(2.4); world.rainT = 1; world.swellT = 2.2; world.gust = 1; noah.say('HOLD ON!'); noah.pose = 'cheer'; yield* wait(1.4); noah.pose = son.pose = 'stand'; yield* all(go(son, 1, 150, 30), walkTo(noah, 180, 26));
+  for (const a of animals()) { wake(a); a.busy = true; a.sliding = true; a.sv = 0; }
+  world.swellT = 3.6; for (let i = 0; i < 5; i++) { yield* wait(rand(2.2, 4)); yield* flash(); world.kick = 0.8; for (const a of animals()) if (chance(0.35)) { a.emote(pick(['bang', 'sweat'])); a.pose = 'up'; } yield* wait(0.8); for (const a of animals()) a.pose = 'stand'; }
+  world.swellT = 1.4; world.gust = 0; yield* wait(3); for (const a of animals()) { a.sliding = false; a.busy = false; }
+  world.rainT = 0.25; yield* wait(4); world.rainT = 0; world.cloudT = 0.15; world.wx = 'clear'; world.wxClock = 160; world.stormy = false; applySwell(); yield* wait(3);
+  if (!isNight()) { world.rainbowT = 1; yield* wait(3); const l = lookers(9); for (const a of l) a.emote(pick(['heart', 'sparkle'])); noah.f = 1; yield* cheer([...l, noah, son], 2.4); yield* wait(9); }
+}
+function* evDove() {
+  take(noah); bird.busy = true; yield* go(noah, 0, 206, 20); noah.f = -1;
+  const fly = function* (x1, y1, s, arc = 8) { const x0 = bird.x, y0 = bird.y; let t = 0; bird.f = Math.sign(x1 - x0) || 1; while (t < s) { t += yield; const k = smooth(0, 1, t / s); bird.x = lerp(x0, x1, k); bird.y = lerp(y0, y1, k) - Math.sin(k * Math.PI) * arc; bird.pose = Math.floor(world.t * 9) % 2 ? 'f0' : 'f1'; } };
+  noah.pose = 'hold'; yield* fly(200, 70, 1.4); bird.pose = 'sit'; yield* walkTo(noah, 262, 18); noah.f = 1; noah.pose = 'hold'; bird.x = 270; bird.y = 72; bird.f = 1; yield* wait(1); noah.pose = 'release'; noah.say('OFF YOU GO'); yield* fly(W - AX + 24, -6, 3.6, 14); bird.hidden = true;
+  noah.pose = 'think'; const l = animals(a => a.home === 'bow' || a.home === 'stern'); take(...l); face(l, 300); yield* wait(2); noah.emote('dots', 3); yield* wait(3.5);
+  const silly = [['boot', 'A BOOT?'], ['shades', 'STYLISH.'], ['card', 'WISH YOU WERE HERE?'], ['pineapple', 'CLOSE...']], first = chance(0.6) ? pick(silly) : null;
+  for (const it of first ? [first, ['olive', 'LAND!']] : [['olive', 'LAND!']]) { bird.hidden = false; bird.x = W - AX + 24; bird.y = 10; bird.carry = it[0]; yield* fly(272, 70, 3, -4); bird.pose = 'sit'; bird.f = -1; yield* wait(0.7); noah.pose = 'stand'; noah.emote(it[0] === 'olive' ? 'bang' : 'q'); yield* wait(0.8); noah.say(it[1], it[0] === 'olive' ? '#c8ff9a' : undefined); if (it[0] !== 'olive') { noah.pose = 'think'; for (const a of l) a.emote('dots'); yield* wait(2.4); bird.carry = null; drop(it[0], 272, 0, { y: 72, vx: 26, vy: -30, sea: true }); noah.pose = 'release'; yield* fly(W - AX + 24, 0, 2.6, 8); bird.hidden = true; noah.pose = 'think'; yield* wait(3); } }
+  const all1 = [...l, ...lookers(8)]; for (const a of all1) a.emote(pick(['heart', 'leaf', 'sparkle'])); yield* cheer([...all1, noah], 3); bird.carry = null; yield* fly(143, 27, 2.4); bird.pose = 'sit'; bird.busy = false;
+}
+const peckerSpr = p => spr('pecker' + p, () => { const b = new SB(15, 14), x = 6, d = p === 'peck' ? 2 : 0; if (p === 'fly') { b.ell(6, 7, 3, 1.7, '#2a2a38'); b.line(5, 6, 3, 1, '#ffffff'); b.line(6, 6, 5, 1, '#2a2a38'); b.ell(9, 6, 1.6, 1.4, '#e0382a'); b.line(11, 6, 13, 6, '#c8b88a'); return bake(b.outline(INK), 6, 9); } b.ell(x, 8, 1.8, 3.2, '#2a2a38'); b.ell(x + 0.8, 8.4, 1, 2.2, '#f4f0e8'); b.line(x - 1, 11, x - 2, 13, '#2a2a38'); b.ell(x + 0.6 + d, 3.6, 1.7, 1.6, '#e0382a'); b.set(x + 1.4 + d, 3.6, '#fff'); b.set(x - 0.6 + d, 2, '#e0382a'); b.line(x + 3 + d, 4, x + 5 + d, 4, '#c8b88a'); return bake(b.outline(INK), x, 8); });
+function* evWoodpecker() {
+  const big = pairOf(has('elephant', 'rhino')), hx = 28, birds = [0, 1].map(i => ({ x: -AX - 20 - i * 16, y: 60 + i * 20, p: 'fly' })), o = seaThing({ arkOver: true, draw() { for (const b of birds) { const [x, y] = arkXY(b.x, b.y); drawSpr(peckerSpr(b.p), x, y); } } }); let t = 0;
+  while (t < 2.4) { t += yield; const k = smooth(0, 2.4, t); birds.forEach((b, i) => { b.x = lerp(-AX - 20, hullL(128 + i * 13) - 9, k); b.y = lerp(60, 128 + i * 13, k); }); }
+  for (let i = 0; i < 26; i++) { birds.forEach((b, j) => { b.p = (i + j) % 2 ? 'peck' : 'sit'; }); if (i % 6 === 2) { const [x, y] = arkXY(18, 118); addPopup('TOK', x, y); } if (i % 2) { const [x, y] = arkXY(hullL(130), 130); addPart(x, y, rand(-20, 0), rand(-20, 0), 0.6, W3, { grav: 90 }); } yield* wait(0.13); }
+  world.leak = 1; take(...big); big[0].emote('bang'); const wet = seaThing({ draw() {}, n: 0 }); birds.forEach(b => { b.p = 'sit'; }); { const [x, y] = arkXY(18, 122); addPopup('OOPS', x, y); } yield* wait(1.6);
+  const ducks = pairOf('duck'), D = ducks[0]; if (D) { take(D); D.emote('heart'); }
+  const E = big.sort((a, b) => a.x - b.x)[0], plug = E.sp === 'elephant'; yield* walkTo(E, 62, 16); E.f = -1; E.pose = 'up'; yield* wait(0.5); world.leak = 0.12; E.emote('sweat', 4); E.say(plug ? 'MMF' : 'HNGH'); E.dx = -4;
+  take(noah, son); noah.emote('bang'); yield* all(go(noah, 2, 78, 34), go(son, 2, 92, 34)); noah.f = son.f = -1; noah.pose = 'point'; yield* wait(0.6); noah.pose = 'stand'; yield* walkTo(son, 54, 24); son.f = -1; world.plank = true;
+  for (let i = 0; i < 10; i++) { son.pose = 'hammer' + i % 2; if (i % 2) { world.leak = Math.max(0, world.leak - 0.03); son.say('BONK'); } yield* wait(0.3); } world.leak = 0; son.pose = 'stand'; E.dx = 0;
+  E.pose = 'up'; for (const a of big) a.emote('heart'); birds.forEach(b => { b.p = 'fly'; }); t = 0; noah.pose = 'think'; while (t < 2.2) { t += yield; birds.forEach((b, i) => { b.x -= 0.9 + i * 0.2; b.y -= 1.5; }); } unsea(o); unsea(wet); noah.say('WHO LET THOSE TWO IN?'); yield* wait(2.4);
+}
+function* evConcert() {
+  const E = pairOf(has('elephant', 'rhino'))[0], band = [E, ...animals(a => a !== E && free(a) && !inPool(a)).sort(() => Math.random() - 0.5).slice(0, 12)]; take(noah, ...band); yield* go(noah, 0, 206, 22); noah.f = 1; noah.pose = 'point'; for (let i = 1; i <= 3; i++) { noah.say(String(i)); yield* wait(0.5); }
+  noah.pose = 'stand'; let t = 0, beat = -1; while (t < 13) { t += yield; const b = Math.floor(t * 2.4); band.forEach((a, i) => { a.hop = Math.abs(Math.sin((t * 1.2 + (i % 2) * 0.5) * Math.PI)) * 2.4; }); if (b !== beat) { beat = b; noah.pose = b % 2 ? 'wave0' : 'point'; const s = band[b % band.length]; band.forEach(a => { a.pose = a === s ? 'up' : 'stand'; }); const [x, y] = s.top(); addPopupIcon('note', x + rand(-3, 3), y); if (b % 4 === 0) s.say(soundOf(s.sp)); if (b % 8 === 7) { band.forEach(a => { a.f = -a.f; }); } } }
+  band.forEach(a => { a.hop = 0; a.pose = 'stand'; }); noah.pose = 'cheer'; noah.say('BRAVO!', '#ffe89a'); for (const a of band) a.emote('note'); yield* wait(2);
+}
+function* evSkunk() {
+  let S = pairOf('skunk')[0], mine = !S; if (mine) { S = extra('skunk'); yield* fromHold(S); } else take(S);
+  const target = pick(['farm', 'jungle', 'cats']), v = animals(a => a.home === target && a.sp !== 'sloth'); yield* go(S, 1, cabinMid(target), 14); take(...v); face(v, S.x); S.emote('heart'); yield* wait(1.4); v[0].emote('q'); v[0].say(soundOf(v[0].sp)); yield* wait(0.6); S.emote('bang'); S.f = -S.f; yield* wait(0.6); S.say('PFFFT', '#c8f06a'); S.dx = 0;
+  for (let i = 0; i < 40; i++) { const [x, y] = S.feet(); addPart(x - S.f * 6 + rand(-3, 3), y - 5, rand(-9, 9), rand(-7, 1), rand(3, 6), pick(['#b8d84a', '#a0c840', '#c8e868']), { puff: true }); if (i % 4 === 0) yield* wait(0.06); }
+  yield* wait(0.5); const lie = v[v.length - 1]; for (const a of v) a.emote('sweat', 3); const [l, r] = [CABINS[target][1], CABINS[target][2]];
+  yield* all(...v.map((a, i) => a === lie ? (function* () { yield* wait(0.6); a.pose = 'sleep'; a.emote('skull', 5); yield* wait(5); })() : (function* () { yield* go(a, 0, 206 + i * 12, 34); a.f = 1; a.pose = 'up'; a.say('AIR!'); yield* wait(3); })()));
+  S.emote('q'); take(wife); wife.pose = 'nose'; yield* go(wife, 1, clamp(cabinMid(target) - 14, 26, 260), 26); wife.f = 1; for (let i = 0; i < 12; i++) { wife.pose = i % 2 ? 'sweep1' : 'nose'; for (const p of world.parts) if (p.puff) { p.vx += 7; p.life -= 0.2; } yield* wait(0.25); } wife.pose = 'hold'; wife.emote('heart'); S.f = -1; S.emote('heart'); yield* wait(1.8); if (mine) { yield* intoHold(S); unextra(S); }
+}
+function* evMonkeys() {
+  const ms = pairOf('monkey'); take(noah, ...ms); yield* go(noah, 0, 228, 18); noah.f = 1; noah.pose = 'list'; yield* all(go(ms[0], 0, 214, 26), (function* () { yield* wait(1.4); yield* go(ms[1], 0, 196, 26); })()); ms[0].f = 1; ms[0].emote('dots'); yield* wait(1); yield* hops(ms[0], 1, 14, 0.5); noah.pose = 'stand'; ms[0].wear = 'list'; ms[0].say('OOK!'); noah.emote('bang'); noah.f = -1; yield* wait(0.4);
+  const legs = [30, 252, 40]; noah.say('HEY!'); for (const x of legs) { yield* all(walkTo(ms[0], x, 46), (function* () { yield* wait(0.5); yield* walkTo(noah, x + (x < 100 ? 16 : -16), 34); })(), walkTo(ms[1], x < 100 ? 60 : 240, 40)); if (x === 252) { ms[0].wear = null; ms[1].wear = 'list'; ms[1].emote('heart'); [ms[0], ms[1]] = [ms[1], ms[0]]; } }
+  noah.emote('sweat'); yield* wait(1); ms[0].f = 1; ms[0].wear = null; { const [x, y] = ms[0].top(); const o = seaThing({ front: true, x, y, draw() { const X = this.x, Y = this.y; line(X - 4, Y + 2, X + 4, Y, '#fff6dc'); line(X - 4, Y - 1, X + 4, Y, '#fffdf4'); px(X - 4, Y, '#d8ccae'); } }); let t = 0; const l = lookers(6); for (const a of l) a.emote('q'); while (o.x < W + 10) { const dt = yield; t += dt; o.x += 52 * dt; o.y = y - 16 - Math.sin(t * 1.4) * 12 - t * 2; face(l, o.x - AX); } unsea(o); }
+  for (const m of ms) { m.pose = 'up'; m.emote('heart'); } noah.pose = 'think'; yield* wait(1.4); noah.say('I MADE A COPY.'); noah.pose = 'list'; yield* wait(2.4);
+}
+function* evRabbits() {
+  let rs = pairOf('rabbit'), mine = !rs.length; if (mine) { rs = [extra('rabbit'), extra('rabbit', { fem: true })]; yield* fromHold(rs[0]); yield* all(go(rs[0], 0, 214, 30), (function* () { yield* fromHold(rs[1]); yield* go(rs[1], 0, 222, 30); })()); } else take(...rs);
+  take(noah); yield* all(go(rs[0], 0, 216, 30), go(rs[1], 0, 226, 30), go(noah, 0, 268, 20)); noah.f = -1; rs[0].f = 1; rs[1].f = -1; noah.pose = 'list'; noah.say('2 RABBITS.'); rs[0].emote('heart'); rs[1].emote('heart'); yield* wait(2.4);
+  const kids = []; let n = 2; for (const add of [2, 4, 8, 12]) { for (let i = 0; i < add; i++) { const p = pick(rs), k = extra('rabbit', { baby: true, fem: chance(0.5), deck: 0, x: p.x, f: pick([-1, 1]), z: randi(0, 1) }); kids.push(k); k.busy = false; k.brain = (function* () { yield* hops(k, 1, 9, 0.4); for (;;) { yield* walkTo(k, rand(202, 262), 26); k.pose = pick(['stand', 'up', 'eat']); yield* wait(rand(0.4, 2)); k.pose = 'stand'; } })(); yield* wait(0.08); } n += add; { const [x, y] = arkXY(222, 60); addPopupIcon('heart', x + rand(-8, 8), y + 4); } noah.pose = 'tick'; noah.say(n + ' RABBITS.'); if (n > 6) noah.emote('sweat'); yield* wait(1.8); noah.pose = 'list'; }
+  noah.pose = 'think'; noah.say('...I NEED MORE PAPER'); yield* wait(3); take(wife); wife.say('CARROTS!'); yield* go(wife, 0, 190, 28); wife.pose = 'wave1'; drop('carrot', 184, 0); drop('carrot', 180, 0);
+  yield* all(...kids.map((k, i) => (function* () { k.brain = null; k.busy = true; yield* wait(i * 0.14); yield* intoHold(k, 44); })())); unextra(...kids); noah.pose = 'cheer'; noah.emote('sparkle'); yield* wait(1.5); if (mine) { yield* all(intoHold(rs[0]), intoHold(rs[1])); unextra(...rs); }
+}
+function* evFishing() {
+  take(son); yield* go(son, 0, 278, 20); son.f = 1; son.pose = 'rod'; const line1 = seaThing({ front: true, y: 0, item: null, draw() { const [a, b] = arkXY(278 + 13, 65), bob = Math.sin(world.t * 3) * 1.2, end = WL + 14 - this.y + bob; line(a, b, a + 4, end, '#e8f0f8'); if (this.item) this.item(a + 4, end); else { rect(a + 3, end - 1, 3, 2, '#e0483a'); rect(a + 3, end - 1, 3, 1, '#ffffff'); } } }); yield* wait(rand(4, 7));
+  const things = [['boot', 'A BOOT.'], ['fish', 'DINNER!'], ['duck', '...HELLO?'], ['pineapple', 'HUH.'], ['crown', 'FANCY!']], it = pick(things), draw = { duck: (x, y) => drawSpr(animal('duck', 'up', false), x, y + 10), crown: (x, y) => { rect(x - 3, y + 2, 7, 3, '#ffd24a'); for (const d of [-3, 0, 3]) px(x + d, y, '#ffd24a'); px(x, y + 3, '#e0483a'); } }[it[0]] || ((x, y) => FOOD[it[0]](x, y + 4));
+  son.emote('bang'); splash(arkXY(295, 0)[0], WL + 12, 8); line1.item = draw; let t = 0; while (t < 1) { t += (yield) * 0.6; line1.y = smooth(0, 1, t) * 62; } son.say(it[1]); if (it[0] === 'crown') { yield* wait(1); son.wear = 'crown'; unsea(line1); son.pose = 'cheer'; yield* wait(4); return; }
+  if (it[0] === 'fish') { const c = pairOf(has('penguin', 'polar'))[0]; take(c); yield* go(c, 0, 266, 40); c.f = 1; yield* hops(c, 1, 10, 0.5); unsea(line1); c.pose = 'eat'; c.emote('heart'); son.pose = 'stand'; son.f = -1; son.emote('anger'); yield* wait(2); return; }
+  yield* wait(2.4); splash(arkXY(295, 0)[0], WL + 12, 6); if (it[0] === 'duck') son.say('SORRY!'); unsea(line1); son.pose = 'stand'; son.emote('dots'); yield* wait(1.6);
+}
+function* evSneeze() {
+  const E = pairOf(has('elephant', 'rhino'))[0]; take(E); E.f = 1; const f = { x: E.x + 34, y: FLOOR[2] - 26 }, o = seaThing({ arkOver: true, draw() { const [x, y] = arkXY(f.x, f.y); line(x - 2, y, x + 2, y - 1, '#ff9ab8'); px(x + 3, y - 2, '#ffd0e0'); } }); let t = 0; const nose = E.x + 17; while (t < 3.4) { t += yield; f.y = lerp(FLOOR[2] - 26, FLOOR[2] - 12, t / 3.4); f.x = lerp(E.x + 34, nose, t / 3.4) + Math.sin(t * 3) * 5 * (1 - t / 3.4); } E.emote('q'); yield* wait(0.8);
+  for (const s of ['AH...', 'AAH...', 'AAAAH...']) { E.pose = 'up'; E.say(s); E.dx -= 1.5; yield* wait(0.9); E.pose = 'stand'; yield* wait(0.25); } const vict = animals(a => a !== E && a.x > E.x - 30); take(...vict); E.pose = 'up'; E.say('CHOOO!', '#ffe89a'); unsea(o); world.shake = 0.8; world.kick = 1; E.dx = 3; const [ex, ey] = arkXY(nose, FLOOR[2] - 14); for (let i = 0; i < 46; i++) addPart(ex, ey, rand(40, 150), rand(-26, 26), rand(0.3, 0.9), '#e8f6ff', {});
+  for (const a of vict) { a.sv = a.deck === 2 ? 60 : 20; a.emote('bang'); } t = 0; while (t < 1.2) { const dt = yield; t += dt; for (const a of vict) { a.hop = Math.max(0, Math.sin(t / 0.6 * Math.PI)) * (a.deck === 2 ? 5 : 3); if (a.deck === 2 || a.home !== 'x') { const [l, r] = lane(a); a.x = clamp(a.x + a.sv * dt, l, Math.max(r, a.x)); a.sv *= 0.95; } } } for (const a of vict) a.hop = 0; E.dx = 0; E.pose = 'stand'; E.emote('sweat'); yield* wait(1); vict[0].say('BLESS YOU'); yield* wait(2.4);
+}
+const WASH = [['robe', '#5a7ab0'], ['socks', '#e0523e'], ['undies', '#ffffff'], ['robe', '#b0588a'], ['scarf', '#e8b84a'], ['tiny', '#6ab850']];
+function drawWash(k, c, x, y, sw) { const s = Math.round(sw); if (k === 'robe') { rect(x - 3 + s * 0.4, y, 7, 3, c); rect(x - 2 + s * 0.6, y + 3, 5, 4, c); rect(x - 3 + s, y + 7, 7, 3, c); } else if (k === 'socks') { for (const d of [-2, 2]) { rect(x + d + s * 0.4, y, 2, 4, c); rect(x + d + s * 0.6, y + 4, 3, 2, c); rect(x + d + s * 0.4, y + 1, 2, 1, '#ffffff'); } } else if (k === 'undies') { rect(x - 4 + s * 0.3, y, 9, 3, c); rect(x - 4 + s * 0.6, y + 3, 4, 3, c); rect(x + 1 + s * 0.6, y + 3, 4, 3, c); for (const [a, b] of [[-3, 1], [0, 2], [3, 1], [-2, 4], [3, 4]]) px(x + a + s * 0.5, y + b, '#e0486a'); } else if (k === 'scarf') { for (let i = 0; i < 14; i++) rect(x - 1 + s * i * 0.09, y + i, 3, 1, i % 4 < 2 ? c : '#e0523e'); } else { rect(x - 2 + s * 0.4, y, 5, 2, c); rect(x - 1 + s * 0.6, y + 2, 3, 3, c); } }
+function* evLaundry() {
+  take(wife); yield* go(wife, 0, 206, 20); wife.f = 1; const hung = [], o = seaThing({ arkOver: true, draw() { const p = k => { const [x, y] = arkXY(lerp(200, 270, k), 57 + Math.sin(k * Math.PI) * 4); return [x, y]; }; for (let k = 0; k < 1; k += 0.03) { const [a, b] = p(k), [c, d] = p(k + 0.03); line(a, b, c, d, '#f4ecd8'); } hung.forEach(h => { if (h.gone) return; const [x, y] = p(h.k); drawWash(h.w[0], h.w[1], x, y + 1, Math.sin(world.t * 2.4 + h.k * 9) * 1 - (world.gale || 0) * 6 * (0.7 + Math.random() * 0.3)); }); } });
+  for (let i = 0; i < WASH.length; i++) { yield* walkTo(wife, 208 + i * 11, 14); wife.f = 1; wife.pose = 'release'; yield* wait(0.5); hung.push({ w: WASH[i], k: (i + 0.8) / 6.4 }); wife.pose = 'stand'; yield* wait(0.2); } wife.emote('sparkle'); yield* wait(2);
+  world.gale = 0; let t = 0; while (t < 1.5) { t += yield; world.gale = t / 1.5; if (chance(0.5)) addPart(W + 2, rand(20, WL - 20), -190, 0, 2, '#ffffff', { wind: true }); } wife.emote('bang'); const u = hung[2]; u.gone = true; const g = pairOf('giraffe')[1]; take(g); g.f = 1; let [x, y] = arkXY(lerp(200, 270, u.k), 60); const sx = x, sy = y, fl = seaThing({ front: true, draw() { drawWash('undies', '#ffffff', x, y, Math.sin(world.t * 9) * 3); } }); t = 0;
+  while (t < 1) { t += (yield) / 1.9; const [hx, hy] = headXY(g); x = lerp(sx, hx, t); y = lerp(sy, hy - 3, t) - Math.sin(t * Math.PI) * 26 + Math.sin(t * 14) * 2; world.gale = 1 - t; } unsea(fl); g.wear = 'undies'; world.gale = 0; g.emote('q'); yield* wait(1.4); const m = mate(g); take(m); m.f = Math.sign(g.x - m.x) || 1; m.emote('dots'); yield* wait(1.4); m.say('SUITS YOU'); wife.f = -1; wife.pose = 'think'; yield* wait(2.6); wife.pose = 'cheer'; g.emote('heart'); yield* wait(5); unsea(o);
+}
+function* evConga() {
+  const line1 = animals(a => free(a) && !inPool(a) && !['sloth', 'giraffe', 'snail', 'mouse'].includes(a.sp)).sort((a, b) => a.deck - b.deck || a.pair - b.pair).slice(0, 10); take(noah, ...line1); yield* go(noah, 0, 196, 24); noah.f = 1; noah.say('TWO BY TWO!', '#ffe89a'); noah.pose = 'cheer'; yield* wait(1.2); noah.pose = 'stand';
+  const slots = []; let x = 204; yield* all(...line1.map((a, i) => (function* () { yield* wait(i * 0.45); yield* go(a, 0, 40 + (line1.length - 1 - i) * 17, 40); a.f = 1; })()));
+  let t = 0; const lead = noah, order = [noah, ...line1]; yield* walkTo(noah, 40 + line1.length * 17, 34); noah.f = 1; const W0 = order.map(a => a.x), span = 256 - noah.x; let beat = -1;
+  while (t < 18) { t += yield; const b = Math.floor(t * 2.2), step = b % 4, u = Math.sin(t * 0.36) * 0.5 + 0.5 - 0.5 * Math.cos(t * 0.18) * 0; const off = Math.sin(t / 18 * TAU) * 20; order.forEach((a, i) => { a.x = clamp(W0[i] + off, 22, 272); a.f = Math.cos(t / 18 * TAU) > 0 ? 1 : -1; a.hop = step === 3 ? Math.sin(((t * 2.2) % 1) * Math.PI) * 6 : Math.abs(Math.sin((t * 2.2) * Math.PI)) * 1.6; a.pose = step === 3 ? (a.L ? 'cheer' : 'up') : 'stand'; }); if (b !== beat) { beat = b; if (step === 3) { const [px1, py] = pick(order).top(); addPopup('HEY!', px1, py - 6, '#ffe89a'); world.kick = 0.25; } else { const [px1, py] = pick(order).top(); addPopupIcon('note', px1, py); } } }
+  order.forEach(a => { a.hop = 0; a.pose = 'stand'; a.emote('heart'); }); yield* wait(1.5);
+}
+function* evLatecomers() {
+  const sp = pick(['snail', 'tortoise', 'rabbit', 'dog', 'mouse', 'penguin']), raft = seaThing({ front: true, x: W + 24, y: WL + 11, draw() { const y = this.y + Math.sin(world.t * 2) * 0.8; rect(this.x - 15, y, 30, 4, INK); rect(this.x - 14, y, 28, 3, '#a87244'); rect(this.x - 14, y, 28, 1, '#d29a5e'); for (const d of [-7, 0, 7]) rect(this.x + d, y, 1, 3, '#6a4024'); if (this.flag) { rect(this.x + 13, y - 15, 1, 15, '#7c4c2a'); rect(this.x + 14, y - 15, 7, 5, '#ffffff'); } } }); raft.flag = true;
+  const two = [0, 1].map(i => extra(sp, { fem: !!i, out: { x: W + 20, y: WL + 11, front: true }, f: -1 })); const dock = Math.min(W - 18, AX + 296); let t = 0; const off = [-6, 7]; const ride = () => two.forEach((a, i) => { a.out.x = raft.x + off[i]; a.out.y = raft.y + Math.sin(world.t * 2) * 0.8 + 1; });
+  ride(); while (raft.x > dock + 0.5) { const dt = yield; t += dt; raft.x += (dock - raft.x) * dt * 0.55 - dt * 2; ride(); if (Math.floor(t) % 3 === 0 && !raft.said) { raft.said = true; addPopup('WAIT FOR US!', raft.x - 20, WL - 20); two.forEach(a => { a.pose = 'up'; }); } if (Math.floor(t) % 3 === 1) raft.said = false; }
+  take(son, noah); son.emote('bang'); yield* all(go(son, 0, 280, 32), go(noah, 0, 262, 30)); son.f = noah.f = 1; son.pose = 'hold'; const rope = seaThing({ front: true, draw() { const [a, b] = arkXY(286, 74); line(a, b, raft.x, raft.y, '#e8d8b0'); } }); yield* wait(1);
+  for (const [i, a] of two.entries()) { const x0 = a.out.x, y0 = a.out.y; t = 0; a.pose = 'up'; while (t < 1) { t += (yield) / (sp === 'snail' ? 2.6 : 1.5); const [ex, ey] = arkXY(276, FLOOR[0] - 12); a.out.x = lerp(x0, ex, t); a.out.y = lerp(y0, ey, t); } a.out = null; a.deck = 0; a.x = 274; a.pose = 'stand'; yield* hops(a, 1, 5, 0.3); a.brain = walkTo(a, 250 - i * 13, sp === 'snail' ? 9 : 16); yield* wait(0.6); }
+  unsea(rope); son.pose = 'cheer'; noah.f = -1; noah.pose = 'tick'; noah.emote('tick'); noah.say('BETTER LATE THAN WET'); two.forEach(a => a.emote('heart')); const l = lookers(6); yield* cheer(l, 2); t = 0; while (t < 2.6) { const dt = yield; t += dt; raft.x += 22 * dt; } unsea(raft); yield* all(...two.map(a => intoHold(a, sp === 'snail' ? 20 : 26))); unextra(...two);
+}
+function* evSnow() {
+  world.stormy = true; world.cloudT = 0.65; world.rainT = 0; world.snowT = 1; yield* wait(5); const ps = [...pairOf('penguin'), ...pairOf('polar')].slice(0, 4); take(...ps); for (const p of ps) { p.pose = 'up'; p.emote('bang'); } yield* wait(1); ps[0].say('SNOW!!', '#d8f0ff');
+  yield* all(...ps.map((p, i) => (function* () { yield* wait(i * 0.5); yield* go(p, 0, 212 + i * 14, 34); })())); const cold = animals(a => ['lion', 'tiger', 'flamingo', 'camel', 'zebra', 'monkey', 'ostrich'].includes(a.sp)).slice(0, 4); take(...cold); for (const a of cold) a.emote('sweat', 3); cold[0].say('BRRR');
+  for (let r = 0; r < 3; r++) yield* all(...ps.map((p, i) => (function* () { yield* wait(i * 0.35); const to = r % 2 ? 212 + i * 13 : 268 - i * 13; p.f = Math.sign(to - p.x) || 1; p.pose = 'sleep'; let v = 44; while (Math.abs(p.x - to) > 1.5) { const dt = yield; p.x += Math.sign(to - p.x) * Math.min(Math.abs(to - p.x), v * dt); const [x, y] = p.feet(); if (chance(0.4)) addPart(x - p.f * 6, y - 1, -p.f * 12, -14, 0.5, '#ffffff', { grav: 50 }); } p.pose = 'up'; yield* hops(p, 1, 5, 0.3); })()));
+  for (const p of ps) { p.pose = 'up'; p.emote('heart'); } yield* wait(3); world.snowT = 0; world.cloudT = 0.2; world.stormy = false; for (const p of ps) p.busy = false; yield* wait(5);
+}
+function* evTreetops() {
+  const kind = pick(['tree', 'pyramid', 'peak', 'roof']), o = seaThing({ front: true, x: W + 60, y: H - 3, draw() { drawTop(kind, Math.round(this.x), this.y, this); } }); const l = lookers(5); let said = false, jump = false; const goat = kind === 'peak';
+  while (o.x > -70) { const dt = yield; o.x -= world.v * 1.5 * dt * (W / 380); if (!said && o.x < W - 14) { said = true; take(noah); noah.brain = (function* () { yield* go(noah, 0, 258, 26); noah.f = 1; noah.pose = 'point'; noah.say({ tree: 'MIND THE TREE', pyramid: 'THAT WAS TALL', peak: 'ROOM FOR TWO MORE?', roof: 'NICE ROOF' }[kind]); yield* wait(4); noah.pose = 'stand'; })(); for (const a of l) a.emote(pick(['q', 'bang'])); } face(l, o.x - AX); } unsea(o);
+}
+function drawTop(kind, x, y, o) {
+  const n = world.night, memo = {}, C = c => memo[c] || (memo[c] = mixHex(c, '#141c40', n * 0.6)), R = (a, b, w, h, c) => rect(a, b, w, h, C(c));
+  if (kind === 'tree') { R(x - 2, y - 26, 4, 26, '#7a5030'); for (const [a, b, r] of [[0, -34, 11], [-10, -28, 8], [10, -28, 8], [0, -26, 9]]) ellipse(x + a, y + b, r * 1.2, r * 0.8, C('#3f8a48')); for (const [a, b, r] of [[-2, -37, 8], [-12, -30, 5], [9, -31, 5]]) ellipse(x + a, y + b, r * 1.2, r * 0.7, C('#5aa85a')); R(x + 4, y - 44, 9, 3, '#8a6038'); for (const d of [5, 9]) { disc(x + d + 1, y - 46, 1, C('#ffd84a')); if (Math.sin(world.t * 5 + d) > 0) px(x + d + 2, y - 47, C('#f08a34')); } }
+  else if (kind === 'pyramid') { for (let i = 0; i < 34; i++) { R(x - i, y - 34 + i, i, 1, i % 4 === 3 ? '#c89a50' : '#e8c070'); R(x, y - 34 + i, i, 1, i % 4 === 3 ? '#a87c3c' : '#c89a50'); } R(x - 4, y - 42, 8, 2, '#5a7ab0'); R(x, y - 42, 1, 8, '#7a5030'); }
+  else if (kind === 'peak') { for (let u = -46; u < 46; u++) { const a = Math.abs(u), h = Math.round(37 - a * 0.8 - Math.abs(Math.sin(u * 0.21)) * 4 * Math.min(1, a / 6) - vnoise(u * 0.24 + 7) * Math.min(6, a * 0.6)), snow = 10 + vnoise(u * 0.6 + 3) * 9 - a * 0.1; for (let j = 0; j < h; j++) { const lit = u + (vnoise(j * 0.17) - 0.5) * 9 + (37 - h + j) * 0.12 < 1, st = 37 - h + j, rock = hash2(Math.floor((u + j * (lit ? 0.6 : -0.6)) / 4), Math.floor(j / 4)); ctx.fillStyle = C(st < snow ? (lit ? '#ffffff' : '#ccdaf0') : lit ? (rock < 0.3 ? '#a8aec6' : '#959bb6') : (rock < 0.3 ? '#808aaa' : '#6c7496')); ctx.fillRect(Math.round(x + u), y - h + j, 1, 1); } } for (const d of [-1, 5]) { R(x + d - 2, y - 41, 5, 3, '#f8f4ec'); R(x + d + 2, y - 43, 2, 3, '#f8f4ec'); px(x + d + 2, y - 44, C('#8a7a60')); R(x + d - 2, y - 38, 1, 2, '#c8c0b4'); R(x + d + 2, y - 38, 1, 2, '#c8c0b4'); } if (Math.floor(world.t * 0.5) % 4 === 0) text('MEH', x - 5, y - 52, '#fffbe8', '#00000080'); }
+  else { for (let i = 0; i < 16; i++) R(x - 10 - i * 1.2, y - 24 + i, 20 + i * 2.4, 1, i % 4 === 3 ? '#8c3c30' : '#c0584a'); R(x - 22, y - 8, 44, 8, '#e8dcc0'); R(x + 8, y - 32, 6, 14, '#a8a0a0'); disc(x - 6, y - 26, 2, C('#e8a050')); R(x - 8, y - 29, 1, 2, '#e8a050'); R(x - 5, y - 29, 1, 2, '#e8a050'); R(x - 9, y - 24, 6, 2, '#e8a050'); }
+  for (let i = -30; i < 30; i += 2) if (hash2(i, Math.floor(world.t * 4)) < 0.4) px(x + i, y, '#e8f6ff');
+}
+function* evRainbow() { world.stormy = true; world.cloudT = 0.3; world.rainT = 0.3; yield* wait(5); world.rainbowT = 1; yield* wait(4); const l = lookers(9); take(noah); yield* go(noah, 0, 208, 22); for (const a of l) a.emote(pick(['heart', 'sparkle'])); noah.pose = 'point'; noah.say('OOH.'); yield* wait(2); yield* cheer(l, 2); world.rainT = 0; world.cloudT = 0.1; world.stormy = false; yield* wait(14); }
+
+// ---------------------------------------------------------------- events: after dark
+function* evStory() {
+  const l = animals(a => !inPool(a) && ['rabbit', 'penguin', 'fox', 'cat', 'dog', 'monkey', 'pig', 'sheep', 'skunk', 'panda', 'bear', 'lion', 'tiger', 'flamingo'].includes(a.sp)).slice(0, 7); take(noah, ...l); yield* go(noah, 0, 210, 18); noah.f = 1; noah.pose = 'list'; yield* all(...l.map((a, i) => (function* () { yield* wait(i * 0.4); yield* go(a, 0, 222 + i * 8.5, 30); a.f = -1; })()));
+  for (const s of ['ONCE UPON A TIDE...', 'IT RAINED. A LOT.', 'AND THEN... MORE RAIN.', 'THE END.']) { noah.say(s, '#ffe8b0'); yield* wait(3); const a = pick(l); a.emote(pick(['q', 'heart', 'bang', 'dots'])); yield* wait(1); } for (const a of l) { a.pose = 'sleep'; yield* wait(0.5); const [x, y] = a.top(); addPopupIcon('z', x, y); } noah.emote('heart', 3); noah.pose = 'nose'; yield* wait(2); noah.say('SHH.'); yield* wait(6);
+}
+const SKYPICS = [['BEAR', [[0, 8], [6, 3], [14, 2], [22, 4], [28, 9], [33, 7], [22, 4], [21, 14], [14, 2], [6, 13]]], ['FISH', [[0, 2], [7, 7], [16, 2], [26, 7], [16, 12], [7, 7], [0, 12]]], ['GIRAFFE', [[4, 26], [5, 15], [16, 14], [17, 26], [16, 14], [22, 1], [28, 3]]], ['DUCK', [[0, 10], [7, 15], [18, 15], [22, 8], [20, 3], [25, 1], [31, 4], [25, 6]]]];
+function* evStars() {
+  const pic = pick(SKYPICS), l = animals(a => a.home === 'bow' || a.home === 'stern'); take(noah, ...l); world.stormy = true; world.cloudT = 0; world.starryT = 1; const Z = 1.7, cx = clamp(AX + 216, 20, W - 66), cy = 12, pts = pic[1].map(([x, y]) => [x * Z, y * Z]), o = seaThing({ sky: true, k: 0, draw() { const n = pts.length - 1, u = this.k * n, a = this.fade ?? 1; for (let i = 0; i < n; i++) { const [x0, y0] = pts[i], [x1, y1] = pts[i + 1], q = clamp(u - i, 0, 1); if (q > 0) { ctx.globalAlpha = 0.75 * a; line(cx + x0, cy + y0, cx + lerp(x0, x1, q), cy + lerp(y0, y1, q), '#8ab0f0'); } } ctx.globalAlpha = a; for (const [x, y] of pts) { px(cx + x, cy + y, '#ffffff'); if (Math.sin(world.t * 3 + x) > 0) { px(cx + x - 1, cy + y, '#b8d0ff'); px(cx + x + 1, cy + y, '#b8d0ff'); px(cx + x, cy + y - 1, '#b8d0ff'); px(cx + x, cy + y + 1, '#b8d0ff'); } } ctx.globalAlpha = 1; } });
+  yield* go(noah, 0, 212, 18); noah.f = 1; noah.pose = 'point'; face(l, 236); while (o.k < 1) o.k += (yield) / 5; addPopup('THE ' + pic[0], cx + 26, cy + 58, '#c8dcff'); for (const a of l) a.emote('sparkle', 3); yield* wait(3);
+  for (let i = 0; i < 3; i++) { let x = rand(W * 0.2, W * 0.9), y = rand(4, HOR * 0.3), t = 0; const s = seaThing({ sky: true, draw() { for (let j = 0; j < 14; j++) { ctx.globalAlpha = 1 - j / 14; px(x + j, y - j * 0.4, '#ffffff'); } ctx.globalAlpha = 1; } }); while (t < 0.7) { const dt = yield; t += dt; x -= 120 * dt; y += 48 * dt; } unsea(s); if (i === 1) { noah.pose = 'think'; noah.say('I WISH FOR LAND'); } yield* wait(rand(1, 2)); } o.fade = 1; while (o.fade > 0) o.fade = Math.max(0, o.fade - (yield) / 2.5); unsea(o);
+}
+function* evSnore() {
+  const E = pairOf(has('elephant', 'rhino'))[0], near1 = animals(a => a !== E && a.deck >= 1).slice(0, 8); take(E, ...near1); E.pose = 'sleep'; for (const a of near1) a.pose = 'sleep'; yield* wait(1.4);
+  for (let i = 0; i < 4; i++) { E.say(i < 2 ? 'ZZZ' : 'ZZZZZ'); let t = 0; while (t < 1.6) { t += yield; const u = Math.sin(t / 1.6 * Math.PI) * (i + 1); for (const a of near1) a.hop = u * 0.9; } for (const a of near1) a.hop = 0; world.shake = 0.12 * i; if (i === 2) for (const a of near1) { a.pose = 'stand'; a.emote('dots', 3); } yield* wait(0.9); } const m = mate(E); take(m); m.f = Math.sign(E.x - m.x) || 1; m.pose = 'stand'; m.emote('anger'); yield* wait(1.4); m.say('PSST!'); E.dx = 1; yield* wait(0.4); E.dx = 0; E.pose = 'blink'; E.emote('q'); yield* wait(1.6); E.pose = 'sleep'; near1[0].emote('heart'); yield* wait(2); for (const a of near1) { a.pose = 'sleep'; yield* wait(0.3); } yield* wait(2); E.say('...ZZZ'); yield* wait(2);
+}
+function* evMice() {
+  const ms = [extra('mouse'), extra('mouse', { fem: true })], ch = drop('cheese', 178, 0, { y: 74, keep: true, still: true }); yield* fromHold(ms[0]); ms[1].hidden = true; ms[0].emote('dots'); const tip = function* (m, d, x) { yield* go(m, d, x, 15); }; ms[1].hidden = false; yield* all(tip(ms[0], 0, 140), (function* () { yield* fromHold(ms[1]); yield* tip(ms[1], 0, 132); })());
+  for (const m of ms) { m.f = 1; m.emote('bang', 1); m.pose = 'stand'; } addPopupIcon('z', ...arkXY(134, 74)); yield* wait(1.6); yield* all(tip(ms[0], 0, 176), tip(ms[1], 0, 168)); yield* hops(ms[0], 1, 12, 0.5); ms[0].wear = 'cheese'; world.items = world.items.filter(i => i !== ch); ms[0].say('EEK!', '#ffe89a'); yield* wait(0.8); const c = pairOf('cat')[0]; if (c) { take(c); c.pose = 'stand'; c.emote('dots', 3); }
+  yield* all(tip(ms[0], 0, 124), tip(ms[1], 0, 130)); ms[0].f = 1; ms[1].f = -1; ms[0].wear = null; ms[0].pose = ms[1].pose = 'eat'; ms[0].emote('heart'); ms[1].emote('heart'); yield* wait(3); yield* all(intoHold(ms[0]), (function* () { yield* wait(0.5); yield* intoHold(ms[1]); })()); unextra(...ms);
+}
+
+// ---------------------------------------------------------------- events: rare
+function* evUnicorns() {
+  world.stormy = true; world.cloudT = 0.05; world.rainT = 0; world.rainbowT = 1; yield* wait(3); const us = [0, 1].map(i => extra('unicorn', { fem: !!i, out: { x: -30, y: 0, sky: true }, spd: 26 })); us.forEach(u => { u.walking = true; }); const cx = AX + 150, cy = HOR + 26, R = Math.min(W * 0.47, HOR - 4); const l = lookers(8); let t = 0, said = false;
+  while (t < 1.12) { const dt = yield; t += dt / 13; us.forEach((u, i) => { const a = Math.PI + (t - i * 0.1) * Math.PI, x = cx + Math.cos(a) * R, y = cy + Math.sin(a) * R; u.out.x = x; u.out.y = y; u.hidden = t - i * 0.1 < 0.02 || t - i * 0.1 > 0.98 || y > HOR + 2; u.hop = Math.abs(Math.sin(world.t * 9 + i)) * 3; if (!u.hidden && chance(0.5)) addPart(x - 8, y - 4, rand(-10, 0), rand(-6, 10), rand(0.8, 1.6), pick(['#ff8ac0', '#b48aff', '#7ac8ff', '#ffe86a', '#ffffff']), { glow: true }); }); face(l, us[0].out.x - AX); if (t > 0.35 && !said) { said = true; take(noah); noah.brain = (function* () { yield* go(noah, 0, 210, 30); noah.emote('bang'); noah.pose = 'point'; noah.say('THEY MADE IT!', '#ffd0ec'); yield* wait(3); noah.pose = 'cheer'; })(); for (const a of l) a.emote(pick(['heart', 'bang', 'sparkle'])); } }
+  yield* cheer(l, 2); unextra(...us); world.stormy = false; yield* wait(4);
+}
+const dinoSpr = (fem, p) => spr('dino' + fem + p, () => { const b = new SB(64, 74), C = fem ? '#8ab87a' : '#6a9ab8', S = fem ? '#6a9660' : '#4e7c9a'; b.ell(22, 62, 19, 10, C, S); b.seg(6, 62, 1, 66, 3, C, S); let x = 34, y = 56; for (let k = 0; k <= 1; k += 0.03) { const X = 34 + Math.sin(k * 2.2) * 9, Y = 58 - k * 42; b.ell(X, Y, 5.2 - k * 2, 5.2 - k * 2, C, S); x = X; y = Y; } b.ell(x + 3, y - 2, 5, 4, C, S); b.ell(x + 7.5, y - 0.6, 3.4, 2.6, C, S); b.set(x + 10, y - 1.8, S);
+  b.ell(x + 4, y - 3, 2.6, 2.1, '#f0b83a'); b.ell(x + 4, y - 3, 1.7, 1.3, '#c8f0ff'); if (p === 'blink') b.line(x + 3, y - 3, x + 5, y - 3, INK); else { b.set(x + 4.4, y - 3, INK); } b.line(x - 1, y - 3, x + 1, y - 3, '#f0b83a'); b.line(x + 8, y + 1.6, x + 10, y + 1, S); b.line(x + 1.6, y + 2, x - 2.4, y + 1, '#e0483a'); b.line(x - 2.6, y + 1, x - 2.6, y - 13, '#e0483a'); b.line(x - 1.8, y + 1, x - 1.8, y - 13, '#f07a6a'); b.line(x - 2.6, y - 12, x - 1.8, y - 12, '#ffffff'); if (fem) { bow(b, x + 1, y - 7); } for (const [a, c] of [[14, 56], [20, 54], [26, 56], [36, 48], [40, 38]]) if (b.get(a, c)) b.ell(a, c, 1.4, 1, S); return bake(b.outline(INK), 32, 66); });
+function* evDinos() {
+  const mk1 = (x, fem, d) => seaThing({ x, y: WL + 66, fem, f: -1, draw() { drawSpr(dinoSpr(fem, Math.sin(world.t * 0.9 + d) > 0.96 ? 'blink' : 'a'), this.x, this.y + Math.sin(world.t * 1.6 + d) * 1.6, this.f); } }), a = mk1(W + 30, false, 0), b = mk1(W + 62, true, 2); const sh = clamp(W - 76 - (AX + 290), -76, 0), tx = Math.max(AX + 300 + sh, W - 66); world.shiftT = sh; let t = 0; const l = lookers(6);
+  while (a.x > tx + 0.5) { const dt = yield; t += dt; a.y = lerp(WL + 66, WL + 6, smooth(0, 3, t)); b.y = lerp(WL + 66, WL + 4, smooth(1, 4, t)); a.x += (tx - a.x) * dt * 0.7 - dt; b.x = a.x + 34; if (chance(dt * 8)) splash(a.x - 10, WL + 4, 3, 0.6); } take(noah); noah.emote('bang'); for (const x of l) x.emote('bang'); yield* go(noah, 0, 270, 30); noah.f = 1; addPopup('ROOM FOR 2?', a.x - 6, WL - 62); yield* wait(2.4); noah.pose = 'list'; yield* wait(1.6); noah.pose = 'think'; noah.emote('sweat'); noah.say('HOW DO I PUT THIS'); yield* wait(3); noah.pose = 'point'; addPopup('NO WORRIES', a.x - 8, WL - 62); yield* wait(2.2); addPopup('WE CAN STAND', a.x - 10, WL - 62); t = 0; while (t < 1.6) { const dt = yield; t += dt; a.y = WL + 6 - Math.sin(t / 1.6 * Math.PI) * 12; b.y = WL + 4 - Math.sin(t / 1.6 * Math.PI) * 14; } yield* wait(1); noah.pose = 'cheer'; noah.emote('heart'); addPopupIcon('heart', a.x - 12, WL - 56); yield* cheer(l, 1.6); a.f = b.f = 1; t = 0; while (t < 5) { const dt = yield; t += dt; a.x += 14 * dt; b.x += 14 * dt; if (t > 2) { a.y += 9 * dt; b.y += 9 * dt; } world.shiftT = 0; noah.pose = 'wave' + Math.floor(t * 4) % 2; } unsea(a); unsea(b);
+}
+function drawLand(o) {                                                          // the mountain far behind the shore
+  const n = world.night, C = c => mixHex(c, '#141c40', n * 0.62), x0 = Math.round(o.x), mx = x0 + 100, hz = HOR + 2, col = {}, K = c => col[c] || (col[c] = C(c));
+  const top = u => { const a = Math.abs(u), pk = 78 - a * 0.72 - Math.abs(Math.sin(u * 0.11)) * 5 - vnoise(u * 0.16 + 40) * 9; return Math.max(pk, 26 - Math.abs(u + 62) * 0.42 + vnoise(u * 0.2) * 5, 30 - Math.abs(u - 58) * 0.4 + vnoise(u * 0.2 + 9) * 5); };
+  for (let u = -118; u < 118; u++) { const x = mx + u; if (x < 0 || x >= W) continue; const h = Math.round(top(u)); if (h < 1) continue; const snow = 27 - vnoise(u * 0.5 + 3) * 13; for (let j = 0; j < h; j += 1) { const y = hz - h + j, ridge = u + (vnoise(j * 0.13) - 0.5) * 14 + j * 0.1, lit = ridge < 0, st = 78 - (h - j), rock = hash2(Math.floor((u + j * (lit ? 0.6 : -0.6)) / 5), Math.floor(j / 6)); ctx.fillStyle = K(st < snow ? (lit ? '#ffffff' : '#ccdaf0') : lit ? (rock < 0.3 ? '#a8aec6' : '#989eba') : (rock < 0.3 ? '#808aaa' : '#727a9c')); ctx.fillRect(x, y, 1, 1); } const g = Math.round(5 + vnoise(u * 0.12 + 20) * 7); rect(x, hz - Math.min(h, g), 1, Math.min(h, g), K(vnoise(u * 0.3) < 0.5 ? '#6c9c74' : '#5e8c6a')); }
+}
+const landY = u => WL + 7 - 24 * smooth(0, 70, u);
+function drawShore(o) { const n = world.night, C = c => mixHex(c, '#141c40', n * 0.62), x0 = Math.round(o.x); const G = C('#7ac05a'), G2 = C('#5ea84a'), D = C('#4c9040'), SA = C('#f0dca0'); const WS = C('#d8bc80'), edge = y => x0 + 4 - (y - WL - 5) * 1.5 + Math.sin(y * 0.5) * 2 + Math.sin(world.t * 1.2 + y * 0.12) * 2;
+  for (let y = WL + 5; y < H; y++) { const e = Math.round(edge(y)); rect(e - 3, y, 3, 1, hash2(y, Math.floor(world.t * 3)) < 0.75 ? '#f4fbff' : '#b8e0f0'); rect(e, y, 5, 1, WS); rect(e + 5, y, W, 1, SA); if (hash(y * 3.1) < 0.4) px(e + 8 + hash(y) * 14, y, WS); }
+  for (let x = Math.max(0, x0 - 70); x < W; x++) { const u = x - x0, y = Math.round(u < 22 ? WL + 5 + (22 - u) * 0.62 + Math.sin(u * 0.7) : landY(u)); if (y >= H || u < -60) continue; { rect(x, y, 1, H, G2); rect(x, y, 1, 2, G); if (hash(x * 1.7) < 0.3) rect(x, y - 1, 1, 1, G); for (let j = 5; j < H - y; j += 6) if (hash2(x, j) < 0.25) rect(x, y + j, 1, 2, D); const h = hash(u * 3.3 + 5); if (h < 0.12) px(x, y + 4 + h * 90, ['#ffffff', '#ffd84a', '#ff8ab0'][Math.floor(h * 25) % 3]); } } const tx = x0 + 120, ty = landY(120); rect(tx, ty - 16, 3, 16, C('#7a6a50')); for (const [a, b, r] of [[1, -20, 9], [-6, -16, 6], [8, -16, 6]]) ellipse(tx + a, ty + b, r, r * 0.7, C('#7a9a5a')); for (const [a, b, r] of [[0, -22, 6], [-7, -18, 4], [7, -18, 4]]) ellipse(tx + a, ty + b, r, r * 0.6, C('#9aba74')); }
+function* evArarat() {
+  world.stormy = true; world.cloudT = 0.05; world.rainT = 0; take(noah, son); yield* all(go(son, 0, 280, 26), go(noah, 0, 262, 26)); son.f = noah.f = 1; const shiftTo = clamp(W - 150 - (AX + 286), -100, 0), landX = () => AX + 294; const back = seaThing({ back0: true, x: W + 30, draw() { drawLand(this); } }), o = seaThing({ shore: true, x: W + 40, draw() { drawShore(this); } }); let t = 0; const x0 = W + 40; world.shiftT = shiftTo;
+  while (t < 9) { const dt = yield; t += dt; const k = smooth(0, 9, t); world.vT = lerp(14, 0, k); o.x = lerp(x0, AX + 290, k); back.x = lerp(W + 30, W - 128, k); if (t > 1.5 && !o.said) { o.said = true; son.pose = 'point'; son.say('LAND! LAND!', '#c8ff9a'); } if (t > 4 && !o.s2) { o.s2 = true; for (const a of lookers(12)) { a.emote('bang'); a.pose = 'up'; } } } world.kick = 0.8; world.shake = 0.5; world.aground = true; addPopup('BUMP', AX + 286, WL - 14); yield* wait(2); o.x = AX + 290;
+  const ramp = seaThing({ shore: true, k: 0, draw() { const [a, b] = arkXY(287, 87), ex = o.x + 40, ey = landY(40), L = this.k; for (let i = 0; i <= 1; i += 0.01) { const x = lerp(a, ex, i * L), y = lerp(b, ey, i * L); rect(x, y, 1, 4, Math.round(i * 100) % 8 === 0 ? W4 : W1); px(x, y, W5); if (Math.round(i * 100) % 14 === 0) rect(x, y - 5, 1, 5, W2); px(x, y - 5, W3); } } }); while (ramp.k < 1) ramp.k = Math.min(1, ramp.k + (yield) / 1.4);
+  world.rainbowT = 1; noah.say('EVERYBODY OFF! TWO BY TWO!', '#ffe89a'); noah.pose = 'cheer'; const gang = animals(a => !inPool(a) && a.sp !== 'giraffe' && a.sp !== 'sloth').sort((a, b) => a.deck - b.deck || a.pair - b.pair).slice(0, 10); take(...gang);
+  const off = function* (a, tx) { yield* go(a, 0, 284, 36); const [sx, sy] = arkXY(287, 87); a.out = { x: sx, y: sy, shore: true }; a.f = 1; a.walking = true; const ex = o.x + 40, ey = landY(40); let k = 0; while (k < 1) { k = Math.min(1, k + (yield) / 1.7); a.out.x = lerp(sx, ex, k); a.out.y = lerp(sy, ey, k) + 1; } while (Math.abs(a.out.x - tx) > 1) { const dt = yield; a.f = Math.sign(tx - a.out.x) || 1; a.out.x += a.f * Math.min(Math.abs(tx - a.out.x), 24 * dt); a.out.y = landY(a.out.x - o.x) + 1; } a.walking = false; a.pose = 'up'; a.emote(pick(['heart', 'sparkle', 'note'])); yield* hops(a, 3, 5, 0.35); a.pose = 'stand'; for (let i = 0; i < 3; i++) { yield* wait(rand(0.5, 2)); a.pose = pick(['eat', 'up', 'stand']); a.f = pick([-1, 1]); } };
+  yield* all(...gang.map((a, i) => (function* () { yield* wait(i * 0.75); yield* off(a, clamp(o.x + 134 - i * 10.6, o.x + 30, W - 8)); })())); yield* wait(3); { const r = gang[0]; r.say('NICE.'); } yield* wait(2); noah.pose = 'think'; noah.say('...ONE MORE TRIP?'); yield* wait(2.6); for (const a of gang) { a.pose = 'up'; a.say('YES!', '#ffe89a'); } yield* wait(1.4);
+  yield* all(...gang.slice().reverse().map((a, i) => (function* () { yield* wait(i * 0.4); a.pose = 'stand'; a.walking = true; const ex = o.x + 40; while (Math.abs(a.out.x - ex) > 1) { const dt = yield; a.f = Math.sign(ex - a.out.x); a.out.x += a.f * Math.min(Math.abs(ex - a.out.x), 34 * dt); a.out.y = landY(a.out.x - o.x) + 1; } a.f = -1; let k = 0; const sy = a.out.y; while (k < 1) { k = Math.min(1, k + (yield) / 1.4); const [qx, qy] = arkXY(287, 87); a.out.x = lerp(ex, qx, k); a.out.y = lerp(sy, qy, k) + 1; } a.out = null; a.deck = 0; a.x = 284; a.walking = false; yield* go(a, CABINS[a.home][0], cabinMid(a.home), 40); a.busy = false; })())); while (ramp.k > 0) ramp.k = Math.max(0, ramp.k - (yield) / 1.2); unsea(ramp); world.aground = false; world.shiftT = 0; world.vT = 14; son.pose = 'wave0'; t = 0; const bx = o.x, b0 = back.x; while (t < 9) { const dt = yield; t += dt; const k = t * t / 81; o.x = bx + k * (W * 0.6 + 40); back.x = b0 + k * 180; son.pose = 'wave' + Math.floor(t * 4) % 2; } unsea(o); unsea(back); world.stormy = false;
+}
+function* evMixup() {
+  const l = animals(a => !inPool(a) && a.sp !== 'giraffe' && a.sp !== 'sloth'); take(noah, ...l); const homes = l.map(a => a.home), shuf = homes.slice().sort(() => Math.random() - 0.5); yield* all(...l.map((a, i) => (function* () { yield* wait(i * 0.18); const [d, x0, x1] = CABINS[shuf[i]]; yield* go(a, d, rand(x0 + 8, x1 - 8), 40); a.f = pick([-1, 1]); })()));
+  yield* go(noah, 0, 200, 20); for (const a of l) if (chance(0.5)) a.emote(pick(['dots', 'note', 'heart'])); noah.pose = 'list'; yield* wait(1.5); yield* go(noah, 1, 150, 22); noah.pose = 'list'; yield* wait(1.4); noah.emote('q', 2); noah.pose = 'think'; yield* wait(2.2); noah.emote('anger'); noah.pose = 'release'; noah.say('FWEEEEET!', '#ffffff'); world.kick = 0.3; for (const a of l) a.emote('bang'); yield* wait(0.8);
+  yield* all(...l.map(a => (function* () { const [x0, x1] = bounds(a); yield* go(a, CABINS[a.home][0], rand(x0, x1), 58); a.f = Math.sign(cabinMid(a.home) - a.x) || 1; })())); noah.pose = 'tick'; noah.emote('tick'); for (const a of l) a.pose = 'stand'; yield* wait(1); l[0].emote('heart'); yield* wait(1.5);
+}
+function* evSkywhale() {
+  world.stormy = true; world.cloudT = 0; world.starryT = 1; const o = seaThing({ sky: true, x: -60, y: HOR * 0.42, draw() { const X = this.x, Y = this.y + Math.sin(world.t * 0.7) * 4, s = whaleSpr(true); ctx.globalAlpha = 0.3; ctx.drawImage(s.r, Math.round(X - 46), Math.round(Y - 20)); ctx.globalAlpha = 1; const d = this.pts || (this.pts = (() => { const g = s.r.getContext('2d').getImageData(0, 0, s.w, s.h).data, p = []; for (let y = 0; y < s.h; y++) for (let x = 0; x < s.w; x++) { const i = (y * s.w + x) * 4; if (g[i + 3] && (g[i] < 40 ? hash2(x, y) < 0.7 : hash2(x, y) < 0.09)) p.push([x, y, g[i] < 40]); } return p; })()); for (const [x, y, e] of d) { const tw = Math.sin(world.t * 3 + x * 1.7 + y); if (tw > (e ? -0.4 : 0.2)) px(X - 46 + x, Y - 20 + y, e ? '#8ec8ff' : '#ffffff'); } glowAt(X, Y, 46, '#3a78ff', 0.22); } });
+  const l = lookers(0), up = animals(a => a.deck === 0); take(noah, ...up); noah.brain = go(noah, 0, 208, 22); let t = 0; while (o.x < W + 60) { const dt = yield; t += dt; o.x += W / 24 * dt; face(up, o.x - AX); noah.f = noah.brain ? noah.f : o.x - AX > noah.x ? 1 : -1; if (chance(dt * 9)) addPart(o.x - 40, o.y + rand(-8, 8), rand(-8, 0), rand(-2, 5), 2.2, pick(['#8ec8ff', '#ffffff', '#c8b0ff']), { glow: true }); if (t > 9 && !o.s) { o.s = true; for (const a of up) a.emote('sparkle', 3); addPopup('OOOOOOH', o.x, o.y + 26, '#a8d4ff'); noah.pose = 'point'; } } unsea(o); for (const a of up) a.emote('heart'); world.stormy = false; yield* wait(2);
+}
+
+const COMMON = { rollcall: 1.1, feed: 1.1, dolphins: 1, whales: 0.9, storm: 0.8, dove: 1.1, woodpecker: 0.9, concert: 0.9, skunk: 0.8, monkeys: 0.9, rabbits: 0.9, fishing: 0.9, sneeze: 0.9, laundry: 0.9, conga: 0.9, latecomers: 1, snow: 0.6, treetops: 0.9, rainbow: 0.7, story: 1.6, stars: 1.6, snore: 1.4, mice: 1.4 };
+const RARE = { unicorns: 1, dinos: 1, ararat: 1.1, mixup: 1, skywhale: 1.4 };
+const DAYONLY = ['rollcall', 'feed', 'dove', 'concert', 'monkeys', 'rabbits', 'laundry', 'conga', 'rainbow', 'fishing', 'sneeze', 'unicorns', 'ararat', 'mixup'], NIGHTONLY = ['story', 'stars', 'snore', 'mice', 'skywhale'];
+const EVENTS = { rollcall: evRollcall, feed: evFeed, dolphins: evDolphins, whales: evWhales, storm: evStorm, dove: evDove, woodpecker: evWoodpecker, concert: evConcert, skunk: evSkunk, monkeys: evMonkeys, rabbits: evRabbits, fishing: evFishing, sneeze: evSneeze, laundry: evLaundry, conga: evConga, latecomers: evLatecomers, snow: evSnow, treetops: evTreetops, rainbow: evRainbow, story: evStory, stars: evStars, snore: evSnore, mice: evMice, unicorns: evUnicorns, dinos: evDinos, ararat: evArarat, mixup: evMixup, skywhale: evSkywhale };
+const fits = k => !(isNight() && DAYONLY.includes(k)) && !(world.night < 0.8 && NIGHTONLY.includes(k)) && !(WEATHER && WEATHER !== 'clear' && ['unicorns', 'ararat', 'rainbow', 'stars', 'skywhale', 'snow'].includes(k)) && !(WEATHER && ['storm', 'snow', 'rainbow'].includes(k)) && !(['laundry', 'stars', 'skywhale'].includes(k) && world.rain > 0.1);
+const director = { cur: null, name: '', cool: 6, last: '', idx: 0 };
+function runDirector(dt) {
+  if (director.cur) {
+    let r; try { r = director.cur.next(dt); } catch (e) { console.error(director.name, e); r = { done: true }; }
+    if (r.done) { director.cur = null; director.name = ''; director.cool = FORCE ? 4 : rand(9, 20); cleanupEvent(); }
+  } else if ((director.cool -= dt) <= 0) {
+    const allEv = Object.keys(EVENTS); let name;
+    if (FORCE) name = FORCE === 'all' ? allEv[director.idx++ % allEv.length] : FORCE;
+    else { const fit = tbl => Object.fromEntries(Object.entries(tbl).map(([k, w]) => [k, !fits(k) || k === director.last ? 0 : k === 'ararat' && world.day === 40 ? w * 6 : w])); name = chance(world.day === 40 ? 0.3 : 0.15) ? weighted(fit(RARE)) : null; if (!name) name = weighted(fit(COMMON)); }
+    if (!EVENTS[name]) { director.cool = 5; return; }
+    director.last = director.name = name; director.cur = EVENTS[name]();
+    try { director.cur.next(0); } catch (e) { console.error(name, e); director.cur = null; cleanupEvent(); }
+  }
+}
+function cleanupEvent() {
+  cast = cast.filter(a => !a.extra); world.sea = []; world.leak = 0; world.plank = false; world.gale = 0; world.gust = 0; world.aground = false; world.shiftT = 0; world.vT = 14; world.snowT = 0; world.stormy = false; world.rainbowT = 0; world.starryT = 0;
+  for (const a of cast) { if (a.busy || a.out) { a.busy = false; a.brain = null; a.walking = false; if (a.pose !== 'sleep') a.pose = 'stand'; } if (a.out) { a.out = null; a.deck = 0; a.x = 270; } a.sliding = false; a.wear = null; a.hop = 0; a.dx = 0; a.up = 0; a.sink = 0; a.riding = null; if (!a.abed) a.hidden = false; }
+  Object.assign(bird, { x: 143, y: 27, pose: 'sit', carry: null, busy: false, hidden: false }); applyWeather();
+}
+
+// ---------------------------------------------------------------- weather
+const SKIES = { clear: [0.05, 0, 0, 1], cloudy: [0.45, 0, 0, 1.2], rain: [0.75, 0.4, 0, 1.4], storm: [1, 1, 0, 2.6], snow: [0.6, 0, 1, 0.9] };
+function applySwell() { world.swellT = SKIES[world.wx][3]; }
+function applyWeather() { const w = SKIES[world.wx]; if (world.stormy) return; world.cloudT = w[0]; world.rainT = w[1]; world.snowT = w[2]; world.swellT = w[3]; }
+function runWeather(dt) {
+  if (!WEATHER && !world.stormy && (world.wxClock -= dt) <= 0) { const was = world.wx; world.wx = weighted({ clear: was === 'clear' ? 0 : 3.4, cloudy: was === 'cloudy' ? 0 : 1.6, rain: was === 'rain' ? 0 : 1.8 }); world.wxClock = world.wx === 'rain' ? rand(90, 180) : rand(150, 320); applyWeather(); if (was === 'rain' && world.wx === 'clear' && !isNight()) { world.rainbowT = 1; world.bowClock = 40; } }
+  if (world.bowClock > 0 && (world.bowClock -= dt) <= 0) world.rainbowT = 0;
+  if (WEATHER === 'storm' && chance(dt / 14)) { world.lightning = 1; world.bolt = { t: 0.16, x: rand(0, W), s: Math.random() * 1000 }; }
+  const to = (k, s) => { world[k] = lerp(world[k], world[k + 'T'], 1 - Math.exp(-dt * s)); }; to('cloud', 0.5); to('rain', 0.6); to('snow', 0.5); to('swell', 0.5); to('rainbow', 0.4); to('starry', 0.7); to('v', 0.8); to('shift', 0.6);
+}
+
+
+// ---------------------------------------------------------------- mouse reactions (off unless the app or #mouse asks for them)
+// Animals nearby look at the pointer; a click drops a treat aboard (somebody fetches it) or makes a splash in the sea.
+const mouse = { on: false, x: 0, y: 0, still: 0 };
+window.wallpaperMouse = (type, fx, fy) => { if (type === 'leave') { mouse.on = false; return; } mouse.on = true; mouse.x = fx * W; mouse.y = fy * H; mouse.still = 0; if (type === 'down') mouseDown(mouse.x, mouse.y); };
+function mouseDown(x, y) {
+  const [ax, ay] = fromScreen(x, y), d = ay < FLOOR[0] ? 0 : ay < FLOOR[1] ? 1 : 2;
+  if (ay > 20 && ay < FLOOR[2] && ax > (d ? hullL(FLOOR[d]) + 8 : 20) && ax < (d ? hullR(FLOOR[d]) - 8 : 280)) {
+    if (world.items.filter(i => i.mouse).length >= 6) return;
+    const a = nearest(ax, d, b => b.pose !== 'sleep' && ax > CABINS[b.home][1] - 2 && ax < CABINS[b.home][2] + 2, 60), it = drop(a ? DIET[a.sp] || 'apple' : 'apple', ax, d, { y: Math.min(FLOOR[d] - 6, Math.max(FLOOR[d] - 24, ay)), mouse: true });
+    if (a) { a.walking = false; a.up = 0; a.hop = 0; a.brain = (function* () { a.pose = 'stand'; a.f = Math.sign(it.x - a.x) || a.f; a.emote('bang', 0.8); yield* wait(0.5); const [l, r] = bounds(a); yield* walkTo(a, clamp(it.x - a.f * 6, l, r), 18); a.pose = 'eat'; it.eat = 1.2; yield* wait(1.4); a.pose = 'up'; a.emote('heart'); yield* wait(1.2); a.pose = 'stand'; })(); }
+  } else if (y > HOR + 6) splash(x, y, 9, 0.8);
+}
+function watchers() {                                                           // idle animals close enough to notice the pointer
+  if (!mouse.on || mouse.still > 4) return []; const [ax, ay] = fromScreen(mouse.x, mouse.y);
+  return cast.filter(a => free(a) && !a.walking && !a.L && (a.pose === 'stand' || a.pose === 'blink') && Math.abs(a.x - ax) < 44 && Math.abs(FLOOR[a.deck] - 12 - ay) < 26 && Math.abs(a.x - ax) > 5);
+}
+function mouseTick(dt) {
+  if (!mouse.on) return; mouse.still += dt; const ax = fromScreen(mouse.x, mouse.y)[0];
+  for (const a of watchers()) { const f = ax > a.x ? 1 : -1; if (f !== a.f) { a.lookT = (a.lookT || 0) + dt; if (a.lookT > 0.35 + (a.pair % 4) * 0.12) { a.f = f; a.lookT = 0; } } else a.lookT = 0; }
+}
+
+// ---------------------------------------------------------------- update + render
+function update(dt) {
+  world.t += dt; updateLight(); runWeather(dt); world.dist += world.v * dt; AX = Math.round(W / 2 - 150 + world.shift); AY = WL - ARKWL;
+  updateShip(dt); runDirector(dt); mouseTick(dt);
+  for (const a of cast) {
+    if (!a.busy && !a.brain && !a.extra) a.brain = a.L ? folkLife(a) : animalLife(a);
+    if (a.sliding) { a.sv = (a.sv || 0) + (ship.slope * 900 - (a.sv || 0) * 1.6) * dt; const [l, r] = lane(a), x = a.x + a.sv * dt * (0.8 + (a.pair % 3) * 0.2); if (x < l || x > r) { if (Math.abs(a.sv) > 12 && chance(0.3)) a.say('OOF'); a.sv *= -0.35; } a.x = clamp(x, l, r); if (Math.abs(a.sv) > 5) a.f = Math.sign(a.sv); }
+    a.update(dt);
+  }
+  for (const i of world.items) { i.t += dt; if (i.still) continue; const fl = FLOOR[i.deck] + 1; if (i.y < fl || i.vy < 0 || i.sea) { i.vy += 150 * dt; i.y += i.vy * dt; i.x += i.vx * dt; if (!i.sea && i.y >= fl) { i.y = fl; if (i.vy > 40) { i.vy *= -0.3; i.vx *= 0.3; } else { i.vy = 0; i.vx = 0; } } } if (i.sea && i.y > ARKWL + 6) { i.eat = -1; const [x, y] = arkXY(i.x, i.y); splash(x, y, 8); } if (i.eat > 0 && (i.eat -= dt) <= 0) i.eat = -1; }
+  world.items = world.items.filter(i => !(i.eat < 0) && i.t < 22);
+  if (!bird.busy) { bird.t += dt; if (bird.t > 6) { bird.t = 0; bird.f = pick([-1, 1]); if (chance(0.25) && !isNight()) addPopup('COO', ...arkXY(bird.x, bird.y - 14)); } }
+  if (chance(dt / 11) && world.sea.length === 0) { const x = rand(10, W - 20), y = rand(WL + 16, H - 6), f = pick([-1, 1]), o = seaThing({ front: true, t: 0, amb: true, draw() { const u = this.t, X = x + f * u * 16, Y = y - Math.sin(u * Math.PI) * 11, up = u < 0.5 ? -1 : 1; rect(X - 2, Y, 4, 2, '#c8dcea'); px(X + f * 2, Y + up, '#9ab8d0'); px(X - f * 3, Y - up, '#8aa8c4'); px(X - f * 3, Y + 1 - up, '#8aa8c4'); } }); splash(x, y, 4, 0.5); o.end = () => splash(x + f * 16, y, 5, 0.5); }   // a little fish
+  for (const o of world.sea) if (o.amb && (o.t += dt / 0.8) >= 1) { o.end(); unsea(o); }
+  if (chance(dt * 1.6)) { const [x, y] = arkXY(184, 31); addPart(x, y, -world.v * 0.4 - 2, rand(-9, -6), rand(3, 5), world.night > 0.5 ? '#6a7094' : '#eef0f4', { smoke: true }); }
+  if (chance(dt * (2 + world.swell * 3)) && !world.aground) { const [x, y] = arkXY(272, ARKWL - 4); for (let i = 0; i < 2 + world.swell; i++) addPart(x + rand(-6, 6), y + rand(0, 4), rand(4, 18), rand(-26, -8) * Math.sqrt(world.swell), 0.6, '#f4fbff', { grav: 100 }); }
+  if (world.leak > 0) for (let i = 0; i < world.leak * 3 + (chance(0.4) ? 1 : 0); i++) { const [x, y] = arkXY(44, 132); addPart(x, y, rand(24, 46) * Math.sqrt(world.leak), rand(-8, 6), 0.75, chance(0.6) ? '#c8ecff' : '#ffffff', { grav: 100 }); }
+  for (const p of world.parts) { p.life -= dt; p.vy += p.grav * dt; p.x += p.vx * dt; p.y += p.vy * dt; if (p.smoke || p.puff) { p.vx *= 1 - dt * 0.6; p.vy *= 1 - dt * 0.4; } if (p.water && p.vy > 0 && p.y > H + 3) p.life = 0; }
+  world.parts = world.parts.filter(p => p.life > 0 && p.x > -30 && p.x < W + 30);
+  for (const p of world.popups) p.t += dt; world.popups = world.popups.filter(p => p.t < (p.icon ? 1.8 : p.d));
+  for (const c of scene.clouds) { c.x -= dt * (world.v * 0.12 + 1) * c.sp * (1 + (world.gust || 0) * 3); if (c.x < -70) c.x = W + 70; }
+  for (const g of scene.gulls) { g.ph += dt; g.x += (g.vx - world.v * 0.15) * dt; g.y += Math.sin(g.ph * 0.7) * 3 * dt; if (g.x < -20) g.x = W + 20; if (g.x > W + 20) g.x = -20; }
+  world.lightning = Math.max(0, world.lightning - dt * 3); if (world.bolt && (world.bolt.t -= dt) <= 0) world.bolt = null; world.shake = Math.max(0, world.shake - dt);
+}
+const HEADS = new Map();
+function headXY(a) {                                                            // where a hat would go: the top of the front half of the sprite
+  const key = a.L ? 'L' : a.sp + a.baby, s = a.L ? folk(a.L, 'stand') : animal(a.sp, 'stand', false, a.baby); let h = HEADS.get(key);
+  if (!h) { const g = s.r.getContext('2d').getImageData(0, 0, s.w, s.h).data; h = [0, s.ay]; out: for (let y = 0; y < s.h; y++) for (let x = s.w - 1; x > s.ax; x--) if (g[(y * s.w + x) * 4 + 3]) { h = [x - s.ax - 1, s.ay - y]; break out; } HEADS.set(key, h); }
+  const [x, y] = a.feet(); return [x + a.f * h[0], y - h[1]];
+}
+const inPen = a => (a.home === 'pool' && inPool(a)) || (a.home === 'tower' && a.deck === 0 && a.x > 66 && a.x < 110);
+const FLOAT = { duck: 8, croc: 7, hippo: 3 };   // how high they ride in the tub
+function drawActor(a) {
+  const s = a.spr(), pool = inPool(a) ? FLOAT[a.sp] + Math.sin(world.t * 1.6 + a.pair + (a.fem ? 1 : 0)) * 0.8 : a.sp === 'giraffe' && inPen(a) ? 9 : 0, x = a.x + a.dx, y = FLOOR[a.deck] + 1 - a.up - a.hop - pool + (a.z && !inPen(a) ? 1 : 0);
+  if (a.sink > 0) { ctx.save(); ctx.beginPath(); ctx.rect(0, 0, AW, FLOOR[2] + 1); ctx.clip(); drawSpr(s, x, y + a.sink, a.f); ctx.restore(); return; }
+  if (a.sp === 'sloth' && a.home === 'jungle') { const Y = FLOOR[1] - DECKH + 6; ctx.save(); ctx.translate(0, Y * 2 + 1); ctx.scale(1, -1); drawSpr(s, x, Y + 1, a.f); ctx.restore(); return; }   // upside down on its beam, as it should be
+  drawSpr(s, x, y, a.f);
+}
+function drawWear(a) { if (!a.wear || a.hidden) return; const [x, y] = headXY(a); if (a.wear === 'undies') drawWash('undies', '#ffffff', x, y - 1, 0); else if (a.wear === 'crown') { rect(x - 3, y, 7, 2, '#ffd24a'); for (const d of [-3, 0, 3]) px(x + d, y - 1, '#ffd24a'); px(x, y, '#e0483a'); } else if (a.wear === 'list') { rect(x - 2, y - 7, 5, 7, INK); rect(x - 1, y - 6, 4, 5, '#fff6dc'); px(x, y - 5, '#8a7a6a'); px(x + 1, y - 3, '#8a7a6a'); } else if (FOOD[a.wear]) FOOD[a.wear](Math.round(x), Math.round(y)); }
+let lightBase, lightLayer;
+function buildLight() {
+  lightBase = mk(AW, AH); lightLayer = mk(AW, AH); const c = lightBase.getContext('2d'); c.fillStyle = 'rgb(94,96,150)'; c.fillRect(0, 0, AW, AH); c.globalCompositeOperation = 'lighter';
+  for (const [x, y] of LAMPS) { const g = c.createRadialGradient(x, y + 4, 1, x, y + 4, 40); g.addColorStop(0, 'rgb(180,130,60)'); g.addColorStop(0.45, 'rgb(96,64,20)'); g.addColorStop(1, 'rgb(0,0,0)'); c.fillStyle = g; c.fillRect(x - 40, y - 36, 80, 80); }
+}
+function drawArk() {
+  const old = ctx; ctx = arkCtx; ctx.clearRect(0, 0, AW, AH); ctx.drawImage(arkBack, 0, 0);
+  // Noah asleep in his bed, breathing
+  if (noah.abed) { const b = Math.sin(world.t * 1.4) > 0 ? 1 : 0; disc(133, 75, 2, '#e8b48c'); rect(130, 72, 6, 2, '#5a7ab0'); px(129, 72, '#ffffff'); rect(134, 76, 4, 3, '#f6f2ea'); if (wife.abed) { disc(138, 75, 2, '#e8b48c'); rect(136, 72, 5, 2, '#f0e4cc'); } rect(136, 78 - b, 16, 3 + b, '#b0588a'); for (let i = 137; i < 152; i += 4) rect(i, 78 - b, 2, 3 + b, '#e8b84a'); if (Math.floor(world.t * 0.33) !== world.zz) { world.zz = Math.floor(world.t * 0.33); addPopupIcon('z', ...arkXY(136, 68)); } } else { rect(136, 78, 16, 3, '#b0588a'); for (let i = 137; i < 152; i += 4) rect(i, 78, 2, 3, '#e8b84a'); }
+  { const c = CABINS.pool, y0 = 138; ctx.globalAlpha = 0.55; for (let x = c[1]; x < c[2] - 1; x++) rect(x, y0 + Math.sin(x * 0.3 + world.t * 2) * 0.8, 1, 6, '#7ad0e0'); ctx.globalAlpha = 1; }
+  if (world.plank) { rect(38, 128, 9, 5, W5); rect(38, 132, 9, 1, W4); px(40, 130, INK); px(44, 130, INK); }
+  const inn = cast.filter(a => !a.hidden && !a.out), order = (a, b) => a.z - b.z || (a.L ? 1 : 0) - (b.L ? 1 : 0);
+  for (const a of inn.filter(inPen).sort(order)) drawActor(a); ctx.drawImage(arkFront, 0, 0); for (const a of inn.filter(a => !inPen(a)).sort(order)) drawActor(a);
+  for (const i of world.items) (FOOD[i.food] || FOOD.apple)(Math.round(i.x), Math.round(i.y));
+  // the flag and a dark warm evening in the cabins
+  rect(296, 40, 1, 27, W2); for (let i = 0; i < 13; i++) { const wv = Math.sin(world.t * 5 - i * 0.6) * (i / 12) * 1.4; for (let j = 0; j < 8; j++) px(295 - i, 41 + j + wv, i < 1 ? '#2f6a9a' : '#4a8ac0'); }
+  for (const [a, b] of [[-6, 4], [-7, 4], [-6, 5], [-7, 5], [-8, 2], [-5, 2], [-7, 1], [-6, 1]]) px(296 + a, 41 + b + Math.sin(world.t * 5 + a * 0.6) * 0.7, '#ffffff');
+  if (!bird.hidden && bird.x > -20 && bird.x < AW) { if (bird.pose === 'sit' && !bird.busy) drawSpr(dove('sit'), bird.x, bird.y + 1, bird.f); }
+  const dark = Math.max(world.night * 0.92, world.cloud * 0.34);
+  if (dark > 0.03) { const L = lightLayer.getContext('2d'); L.globalCompositeOperation = 'copy'; L.drawImage(lightBase, 0, 0); L.globalCompositeOperation = 'destination-in'; L.drawImage(arkLayer, 0, 0); ctx.globalCompositeOperation = 'multiply'; ctx.globalAlpha = dark; ctx.drawImage(lightLayer, 0, 0); ctx.globalCompositeOperation = 'source-over'; ctx.globalAlpha = 1; if (dark > 0.3) for (const [x, y] of LAMPS) rect(x - 1.5, y - 1.5, 3, 3, '#fff0b0'); }
+  ctx = old;
+  // pitch: thin upright strips shifted by whole pixels, so nothing is ever rotated or blurred
+  let sx = 0; const yAt = x => Math.round(AY + ship.y + (x - 150) * ship.slope); while (sx < AW) { const y = yAt(sx); let e = sx + 1; while (e < AW && yAt(e) === y) e++; ctx.drawImage(arkLayer, sx, 0, e - sx, AH, AX + sx, y, e - sx, AH); sx = e; }
+  if (dark > 0.3) for (const [x, y] of LAMPS) { const [X, Y] = arkXY(x, y); glowAt(X, Y, 20, '#ff9a3a', dark * 0.3 * (0.92 + Math.sin(world.t * 7 + x) * 0.08)); }
+  if (bird.busy && !bird.hidden) { const [x, y] = arkXY(bird.x, bird.y); drawSpr(dove(bird.pose), x, y + 1, bird.f); if (bird.carry) FOOD[bird.carry](Math.round(x + bird.f * 7), Math.round(y + 1)); }
+}
+function drawOut(k) { for (const a of cast) if (a.out && !a.hidden && !!a.out[k]) drawSpr(a.spr(), a.out.x, a.out.y - a.hop, a.f); }
+const sheltered = (x, y) => { const [ax, ay] = fromScreen(x, y); return ay > 87 ? ax > hullL(ay) - 1 && ax < hullR(ay) + 1 : ax > 104 && ax < 204 && ay > 56 - Math.min(16, Math.min(ax - 104, 204 - ax) * 0.62); };
+function drawRain() {
+  const n = Math.round(world.rain * W * 0.75), sl = 0.25 + (world.gust || 0) * 0.5; ctx.fillStyle = world.night > 0.5 ? '#8a9cc8' : '#dcecfa'; ctx.globalAlpha = 0.6;
+  for (let i = 0; i < n; i++) { const sp = 210 + hash(i) * 90, end = lerp(HOR + 4, H, hash(i * 7.7)), per = end + 20, u = (hash(i * 3.1) * per + world.t * sp) % per, c = Math.floor((hash(i * 3.1) * per + world.t * sp) / per), y = u - 10, x = ((hash(i * 5.3 + c * 0.37) * (W + 80) - u * sl) % (W + 80) + W + 80) % (W + 80) - 20; if (sheltered(x, y)) continue; if (y > end - 7) { ctx.fillRect(Math.round(x) - 1, Math.round(end), 3, 1); continue; } for (let k = 0; k < 4; k++) ctx.fillRect(Math.round(x - k * sl * 0.9 * -1), Math.round(y - k), 1, 1); }
+  ctx.globalAlpha = 1;
+}
+function drawSnow() { const n = Math.round(world.snow * W * 0.55); ctx.fillStyle = world.night > 0.5 ? '#c0cce8' : '#ffffff'; for (let i = 0; i < n; i++) { const sp = 14 + hash(i) * 16, end = lerp(HOR + 4, H, hash(i * 7.7)), y = (hash(i * 3.1) * end + world.t * sp) % end, x = ((hash(i * 5.3) * (W + 20) + Math.sin(world.t * 0.8 + i) * 5 - world.t * 7) % (W + 20) + W + 20) % (W + 20) - 10; if (!sheltered(x, y)) ctx.fillRect(Math.round(x), Math.round(y), i % 5 ? 1 : 2, i % 5 ? 1 : 2); } }
+function render() {
+  ctx = mainCtx; ctx.save(); if (world.shake > 0.01) ctx.translate(Math.round(rand(-1, 1) * world.shake * 3), Math.round(rand(-1, 1) * world.shake * 2));
+  const S = k => { for (const o of world.sea) if (k(o)) o.draw(); };
+  drawSky(); S(o => o.sky); if (world.bolt) { let x = world.bolt.x, y = 0, i = world.bolt.s; while (y < HOR) { const nx = x + (hash(i++) - 0.5) * 14, ny = y + 5 + hash(i++) * 6; line(x, y, nx, ny, '#f8f8ff', 2); x = nx; y = ny; } }
+  drawOut('sky'); S(o => o.back0);
+  for (const g of scene.gulls) if (world.night < 0.7) { const up = Math.floor(world.t * 6 + g.ph) % 2, c = '#fbfaf4'; px(g.x, g.y, c); px(g.x - 1, g.y - up, c); px(g.x + 1, g.y - up, c); px(g.x - 2, g.y - up * 2 + 1, c); px(g.x + 2, g.y - up * 2 + 1, c); }
+  drawSea(false); S(o => !o.front && !o.sky && !o.back0 && !o.arkOver && !o.shore); drawArk(); for (const a of cast) if (a.wear) drawWear(a); S(o => o.arkOver); drawSea(true); S(o => o.shore); drawOut('shore'); S(o => o.front); drawOut('front');
+  for (const p of world.parts) { if (p.smoke || p.puff) { ctx.globalAlpha = clamp(p.life / p.max, 0, 1) * (p.puff ? 0.55 : 0.6); disc(p.x, p.y, 1 + (1 - p.life / p.max) * 3, p.col); ctx.globalAlpha = 1; } else if (p.wind) { ctx.globalAlpha = 0.5; rect(p.x, p.y, 14, 1, p.col); ctx.globalAlpha = 1; } else px(p.x, p.y, p.col); }
+  if (world.rain > 0.02) drawRain(); if (world.snow > 0.02) drawSnow(); flushGlows();
+  if (world.dusk > 0.05 && world.night < 0.95) { ctx.globalCompositeOperation = 'soft-light'; ctx.globalAlpha = world.dusk * 0.4; rect(-4, -4, W + 8, H + 8, '#ff9a5a'); ctx.globalAlpha = 1; ctx.globalCompositeOperation = 'source-over'; }
+  if (world.lightning > 0.02) { ctx.globalAlpha = world.lightning * 0.35; rect(-4, -4, W + 8, H + 8, '#e8ecff'); ctx.globalAlpha = 1; }
+  for (const a of cast) { if (a.hidden) continue; for (const m of a.emotes) { const k = m.t / m.dur; if (k > 0.8 && Math.floor(world.t * 12) % 2) continue; const [x, y] = a.top(); drawSpr(ICONS[m.name], x, Math.max(9, y - Math.min(1, k * 4) * 3), 1); } }
+  for (const p of world.popups) { if (p.icon) { const k = p.t / 1.8; if (k > 0.7 && Math.floor(world.t * 10) % 2) continue; drawSpr(ICONS[p.icon], p.x, Math.max(9, p.y - k * 10), 1); continue; } const k = p.t / p.d; if (k > 0.8 && Math.floor(world.t * 10) % 2) continue; const w = textW(p.str), x = Math.round(clamp(p.x - w / 2, 3, W - w - 3)), y = Math.round(Math.max(3, p.y - k * 5)); rect(x - 2, y - 2, w + 4, 9, '#22181ab8'); text(p.str, x, y, p.col); }
+  ctx.restore(); if (DEBUG) { const h = localHour(); text(`${director.name || '-'} ${String(Math.floor(h)).padStart(2, '0')}:${String(Math.floor((h % 1) * 60)).padStart(2, '0')} ${world.wx}`, 3, 3, '#ffffff', '#000000'); }
+}
+
+// ---------------------------------------------------------------- setup + main loop
+// Crisp pixels: every art pixel covers a whole number of screen pixels, so the row count is nudged a little to fit the screen
+// exactly. On tall, narrow screens the pixels get smaller, so the whole ark still fits.
+function fitPixels() {
+  const d = window.devicePixelRatio || 1, ih = Math.max(1, innerHeight) * d, iw = Math.max(1, innerWidth) * d, s = Math.max(1, Math.min(Math.round(ih / ROWS), Math.floor(iw / 304)));
+  canvas.style.width = Math.ceil(iw / s) * s / d + 'px'; canvas.style.height = Math.ceil(ih / s) * s / d + 'px'; return [Math.max(120, Math.ceil(iw / s)), Math.max(120, Math.ceil(ih / s))];
+}
+function resize() {
+  [W, H] = fitPixels(); canvas.width = W; canvas.height = H; mainCtx.imageSmoothingEnabled = false; layout(); world.day = voyageDay(); buildArk(); withCtx(arkBack, () => sign('DAY ' + world.day, world.day > 9 ? 121 : 124, 46)); buildLight(); mouse.on = false;
+  scene.stars = Array.from({ length: Math.round(W * HOR / 210) }, () => ({ x: randi(0, W - 1), y: randi(0, HOR - 8), ph: rand(0, TAU), big: chance(0.08) }));
+  const puffs = (n, r) => Array.from({ length: n }, (_, i) => [i * r * 1.5 + rand(-2, 2), rand(-1.5, 1.5) - Math.sin(i / Math.max(1, n - 1) * Math.PI) * r * 0.7, rand(r * 0.8, r * 1.25)]);
+  scene.clouds = [...Array.from({ length: Math.round(W / 70) }, (_, i) => ({ x: i * 70 + rand(0, 40), y: rand(H * 0.05, HOR * 0.5), sp: rand(0.7, 1.2), puffs: puffs(randi(3, 5), 4) })), ...Array.from({ length: Math.round(W / 30) }, (_, i) => ({ x: i * 34 + rand(-8, 8), y: rand(0, 16), sp: 1, storm: true, puffs: puffs(4, 9) }))];
+  scene.gulls = Array.from({ length: 4 }, () => ({ x: rand(0, W), y: rand(H * 0.1, HOR * 0.6), vx: rand(-8, 8), ph: rand(0, 10) }));
+  Object.assign(world, { parts: [], popups: [], items: [], sea: [], shift: 0, shiftT: 0, v: 14, vT: 14, lightning: 0, bolt: null, stormy: false, bowClock: 0, rainbow: 0, wx: WEATHER || weighted({ clear: 3, cloudy: 1, rain: 1 }), wxClock: rand(120, 260) });
+  AX = Math.round(W / 2 - 150); AY = WL - ARKWL; updateLight(); makeCast(); cleanupEvent(); for (const k of ['cloud', 'rain', 'snow', 'swell']) world[k] = world[k + 'T'];
+  if (isNight()) { for (const a of cast) if (!a.L) { a.brain = (function* () { a.pose = 'sleep'; yield* wait(rand(5, 60)); a.pose = 'stand'; })(); a.brain.next(0); } for (const a of [noah, wife]) { a.x = 148; a.deck = 0; } son.x = 256; son.deck = 0; }
+  director.cur = null; director.name = ''; director.cool = 9; for (let i = 0; i < 90; i++) update(1 / 30); director.cool = FORCE ? 1.5 : 7;
+}
+addEventListener('resize', resize);
+resize();
+if (params.has('mouse')) { addEventListener('pointermove', e => window.wallpaperMouse('move', e.clientX / innerWidth, e.clientY / innerHeight)); addEventListener('pointerdown', e => window.wallpaperMouse('down', e.clientX / innerWidth, e.clientY / innerHeight)); document.addEventListener('pointerleave', () => window.wallpaperMouse('leave', 0, 0)); }
+let last = performance.now();
+function frame(now) {
+  requestAnimationFrame(frame);
+  if (now - last < 1000 / FPS - 1) return;
+  const dt = Math.min(0.1, (now - last) / 1000) * TIME_SCALE;
+  last = now;
+  try { const steps = Math.ceil(dt / 0.05); for (let i = 0; i < steps; i++) update(dt / steps); render(); } catch (e) { console.error(e); }
+}
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>

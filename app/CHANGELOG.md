@@ -3,6 +3,15 @@
 Release notes for Backgrounds. The section for a version is shown in the app when that update is offered,
 so write it for users. Add a new section at the top before tagging a release.
 
+## 1.8.0
+- New wallpaper, Noah's Ark: the ark cut open so you can see everybody aboard, two of each, riding the waves.
+  - Ten cabins on three decks, 30 kinds of animals and a different passenger list each time. Noah, his wife and his son feed them, pat them and climb up and down the ladder.
+  - 28 events that come and go: feeding time, the roll call, whales, a woodpecker (on a wooden boat), two rabbits that do not stay two, a skunk below deck, a conga line and more. Five are rare.
+  - It follows your clock. Lamps come on at dusk, the animals curl up at night, and Noah tells a bedtime story.
+  - The sign on the roof counts your days at sea, up to 40.
+  - Choose the weather: clear, cloudy, rain, storm or snow, or let it change by itself.
+- "React to the mouse" works here too: animals nearby look at the pointer, and a click drops them a treat.
+
 ## 1.7.1
 - Code Rain: pick your own colors. Choose "Your own color..." for the rain, and set the leading characters and the messages separately.
 - Code Rain: the mouse reaction is much gentler. A thin, short sparkle instead of the wide glowing trail, a smaller opening around the pointer, and a small ripple when you click.
