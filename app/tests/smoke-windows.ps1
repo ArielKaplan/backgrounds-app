@@ -195,6 +195,8 @@ function Page-Colour($name) {
   $r = $c.R -gt 150; $g = $c.G -gt 150; $b = $c.B -gt 150
   if ($r -and $g) { 'yellow' } elseif ($r) { 'red' } elseif ($g) { 'green' } elseif ($b) { 'blue' } else { 'black' }
 }
+# GitHub's newer Windows machines come with this dialog open (it can't be minimized): the app is rightly silent over it.
+Get-Process SystemPropertiesPerformance -ErrorAction SilentlyContinue | Stop-Process -Force
 foreach ($on in $false, $true) {
   Stop-Process -Id $proc.Id -Force; Start-Sleep 2
   $cfg = Get-Content $cfgPath -Raw | ConvertFrom-Json
@@ -206,11 +208,11 @@ foreach ($on in $false, $true) {
   (New-Object -ComObject Shell.Application).MinimizeAll()
   Start-Sleep 2
   Move-Mouse 0.6 0.6
+  $under = [M]::Under(); Check ($under -match '(Progman|WorkerW) .*\(explorer\)$') "the pointer is over the desktop ($under)"
   if (-not $on) { $c = Page-Colour 'off'; Check ($c -eq 'black') "mouse reactions off: the page hears nothing ($c)"; continue }
-  Write-Host "  pointer over $([M]::Under())"
   $c = Page-Colour 'move'; Check ($c -eq 'green') "mouse reactions on: the page follows the pointer ($c)"
   if ($c -ne 'green') {      # what is in the way? (the picture can be read back from the log)
-    Write-Host "  pointer now over $([M]::Under())"
+    Write-Host "  pointer over $([M]::Under())"
     foreach ($h in (Describe-Hosts)) { Write-Host "  web view visible: $([W]::VisibleKids($h))" }
     Get-Process | Where-Object { $_.MainWindowTitle } | ForEach-Object { Write-Host "  window '$($_.MainWindowTitle)' ($($_.ProcessName))" }
     $big = New-Object System.Drawing.Bitmap "$((Resolve-Path $Shots).Path)\windows-mouse-move.png"

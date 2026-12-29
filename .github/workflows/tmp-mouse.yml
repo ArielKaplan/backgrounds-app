@@ -17,3 +17,4 @@ jobs:
       - name: Smoke test
         shell: pwsh
         run: app/tests/smoke-windows.ps1
+# second round
