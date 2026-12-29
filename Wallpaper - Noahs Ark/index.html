@@ -903,7 +903,7 @@ function mouseDown(x, y) {
   const [ax, ay] = fromScreen(x, y), d = ay < FLOOR[0] ? 0 : ay < FLOOR[1] ? 1 : 2;
   if (ay > 20 && ay < FLOOR[2] && ax > (d ? hullL(FLOOR[d]) + 8 : 20) && ax < (d ? hullR(FLOOR[d]) - 8 : 280)) {
     if (world.items.filter(i => i.mouse).length >= 6) return;
-    const a = nearest(ax, d, b => b.pose !== 'sleep' && ax > CABINS[b.home][1] - 2 && ax < CABINS[b.home][2] + 2, 60), it = drop(a ? DIET[a.sp] || 'apple' : 'apple', ax, d, { y: Math.min(FLOOR[d] - 6, Math.max(FLOOR[d] - 24, ay)), mouse: true });
+    const a = nearest(ax, d, b => b.home && !b.extra && b.pose !== 'sleep' && ax > CABINS[b.home][1] - 2 && ax < CABINS[b.home][2] + 2, 60), it = drop(a ? DIET[a.sp] || 'apple' : 'apple', ax, d, { y: Math.min(FLOOR[d] - 6, Math.max(FLOOR[d] - 24, ay)), mouse: true });
     if (a) { a.walking = false; a.up = 0; a.hop = 0; a.brain = (function* () { a.pose = 'stand'; a.f = Math.sign(it.x - a.x) || a.f; a.emote('bang', 0.8); yield* wait(0.5); const [l, r] = bounds(a); yield* walkTo(a, clamp(it.x - a.f * 6, l, r), 18); a.pose = 'eat'; it.eat = 1.2; yield* wait(1.4); a.pose = 'up'; a.emote('heart'); yield* wait(1.2); a.pose = 'stand'; })(); }
   } else if (y > HOR + 6) splash(x, y, 9, 0.8);
 }
