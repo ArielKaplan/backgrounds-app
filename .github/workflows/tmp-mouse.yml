@@ -1,0 +1,19 @@
+name: Mouse repeat (temporary)
+on:
+  push:
+    branches: [claude/eloquent-shannon-it8njw]
+    paths: ['.github/workflows/tmp-mouse.yml']
+jobs:
+  repeat:
+    runs-on: windows-2025
+    strategy:
+      fail-fast: false
+      matrix: { n: [1, 2, 3, 4, 5, 6, 7, 8] }
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build
+        shell: pwsh
+        run: app/windows/build.ps1
+      - name: Smoke test
+        shell: pwsh
+        run: app/tests/smoke-windows.ps1

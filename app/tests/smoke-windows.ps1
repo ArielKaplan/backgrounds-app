@@ -209,6 +209,15 @@ foreach ($on in $false, $true) {
   if (-not $on) { $c = Page-Colour 'off'; Check ($c -eq 'black') "mouse reactions off: the page hears nothing ($c)"; continue }
   Write-Host "  pointer over $([M]::Under())"
   $c = Page-Colour 'move'; Check ($c -eq 'green') "mouse reactions on: the page follows the pointer ($c)"
+  if ($c -ne 'green') {      # what is in the way? (the picture can be read back from the log)
+    Write-Host "  pointer now over $([M]::Under())"
+    foreach ($h in (Describe-Hosts)) { Write-Host "  web view visible: $([W]::VisibleKids($h))" }
+    Get-Process | Where-Object { $_.MainWindowTitle } | ForEach-Object { Write-Host "  window '$($_.MainWindowTitle)' ($($_.ProcessName))" }
+    $big = New-Object System.Drawing.Bitmap "$((Resolve-Path $Shots).Path)\windows-mouse-move.png"
+    $small = New-Object System.Drawing.Bitmap $big, 640, ([int](640 * $big.Height / $big.Width)); $ms = New-Object System.IO.MemoryStream
+    $small.Save($ms, [System.Drawing.Imaging.ImageFormat]::Jpeg); Write-Host "  SHOT $([Convert]::ToBase64String($ms.ToArray()))"
+    $big.Dispose(); $small.Dispose()
+  }
   [M]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero); [M]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero)
   $c = Page-Colour 'click'; Check ($c -eq 'blue') "a click on the desktop reaches the page ($c)"
   Move-Mouse 0.6 0.6
