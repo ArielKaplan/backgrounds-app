@@ -3,6 +3,10 @@
 Release notes for Backgrounds. The section for a version is shown in the app when that update is offered,
 so write it for users. Add a new section at the top before tagging a release.
 
+## 1.7.1
+- Code Rain: pick your own colors. Choose "Your own color..." for the rain, and set the leading characters and the messages separately.
+- Code Rain: the mouse reaction is much gentler. A thin, short sparkle instead of the wide glowing trail, a smaller opening around the pointer, and a small ripple when you click.
+
 ## 1.7.0
 - Wallpapers can react to your mouse. It is off until you turn on "React to the mouse" in Settings, General.
   - Code Rain: the rain parts around the pointer, which leaves a glowing trail. A click sends out a shockwave.

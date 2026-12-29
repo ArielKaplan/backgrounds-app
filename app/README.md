@@ -137,8 +137,10 @@ It is called at most about 30 times a second, only while the pointer is over the
 `'leave'` when the pointer goes to a window, the Dock or taskbar, or another screen. The page never takes the click
 away from the desktop. The three built-in ones also follow the pointer in a browser with `#mouse`.
 
-Types: `range` (slider), `number`, `select`, `toggle` (adds a bare `#key`), `text`, `time` (`HH:MM`), and
+Types: `range` (slider), `number`, `select`, `color` (`rrggbb` without `#`; optional `"swatches": ["ff8800", …]`, and
+`"auto": "White"` adds a button with that label for "not set"), `toggle` (adds a bare `#key`), `text`, `time` (`HH:MM`), and
 `action` (a button that reloads the page once with `#key`, e.g. the Ant Farm's "Start a new colony").
+`"when": ["color", "custom"]` shows an option only while another one has that value.
 `"group": "testing"` puts an option under *Testing options*. Only values that differ from `default` are
 written into the hash, so *Reset to defaults* simply clears them. Without a block, the settings panel falls
 back to the `#key=value   description` lines of the page's header comment.

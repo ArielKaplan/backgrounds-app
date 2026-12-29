@@ -81,6 +81,13 @@
   .row .ctl input[type=text], .row .ctl input[type=number], .row .ctl input[type=time], .row .ctl select {
     background: var(--panel2); border: 1px solid var(--line); border-radius: 6px; padding: 4px 8px; min-width: 0; max-width: 320px; flex: 1; }
   .row .ctl input:focus, .row .ctl select:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
+  .colors { display: flex; flex-wrap: wrap; align-items: center; gap: 7px; }
+  .swatch { width: 21px; height: 21px; border-radius: 50%; border: 1px solid var(--line); padding: 0; cursor: pointer; box-shadow: inset 0 0 0 1px rgba(0,0,0,.12); }
+  .swatch[aria-pressed="true"] { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .pickcolor { display: inline-flex; align-items: center; gap: 6px; margin-left: 4px; }
+  .pickcolor input[type=color] { width: 32px; height: 24px; padding: 1px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel2); cursor: pointer; }
+  .pickcolor input[type=color].unset { opacity: .45; }
+  .row .ctl .hex { flex: none; width: 82px; font-family: ui-monospace, Menlo, Consolas, monospace; }
   .row.changed label.l::after { content: " •"; color: var(--accent); }
   .switch { position: relative; width: 36px; height: 21px; flex: none; }
   .switch input { opacity: 0; width: 100%; height: 100%; margin: 0; position: absolute; cursor: pointer; z-index: 1; }
@@ -425,14 +432,17 @@ function renderDetail() {
   const refresh = () => {
     const st = store();
     st.hash = buildHash(m, st.values);
+    for (const [row, [key, want]] of conds) { const q = m.params.find(x => x.key === key), v = st.values[key]; row.style.display = String(isEmpty(v) && q ? q.default : v) === String(want) ? '' : 'none'; }
     hashEl.textContent = st.hash ? '#' + st.hash : 'All defaults';
     resetBtn.disabled = !Object.keys(st.values).some(k => { const p = m.params.find(q => q.key === k); return p && !isDefault(p, st.values[k]); });
   };
+  const conds = [];       // options that only matter for one choice of another: "when": ["color", "custom"]
   let nTest = 0;
   for (const p of m.params) {
     const row = paramRow(p, store, w, () => { refresh(); rowState(); });
     const rowState = () => row.classList.toggle('changed', p.type !== 'action' && !isDefault(p, store().values[p.key]));
     rowState();
+    if (Array.isArray(p.when)) conds.push([row, p.when]);
     if (p.group === 'testing') { test.append(row); nTest++; } else main.append(row);
   }
   if (main.childNodes.length) d.append(main);
@@ -490,6 +500,25 @@ function paramRow(p, store, w, changed) {
       const inp = h('input', { type: 'checkbox', id, onchange: () => set(inp.checked, 0) });
       inp.checked = !isEmpty(cur()) && !!cur() && cur() !== '0' && cur() !== 'false';
       ctl = [h('label', { class: 'switch' }, inp, h('span'))];
+      break;
+    }
+    case 'color': {
+      // Values are "rrggbb"; '' = automatic (only offered when the param has an "auto" label).
+      const hex = v => { const m = /^#?([0-9a-f]{3}|[0-9a-f]{6})$/i.exec(String(v).trim()); return m ? (m[1].length === 3 ? m[1].replace(/./g, '$&$&') : m[1]).toLowerCase() : null; };
+      const well = h('input', { type: 'color', 'aria-label': p.label + ': pick any color', title: 'Pick any color', oninput: () => put(well.value.slice(1), 700) });
+      const inp = h('input', { type: 'text', id, class: 'hex', spellcheck: false, maxLength: 7, placeholder: p.auto || 'ff8800', onkeydown: e => { if (e.key === 'Enter') inp.blur(); },
+        onchange: () => { const v = hex(inp.value); if (v) put(v, 0); else if (!inp.value.trim() && p.auto) put('', 0); else show(); } });
+      const dots = (p.swatches || []).map(c => h('button', { class: 'swatch', style: 'background:#' + c, title: '#' + c, 'aria-label': 'Color #' + c, 'data-c': c, onclick: () => put(c, 0) }));
+      const auto = p.auto ? h('button', { class: 'btn small', onclick: () => put('', 0) }, p.auto) : null;
+      const show = () => {
+        const v = hex(cur()) || '';
+        inp.value = v ? '#' + v : ''; well.value = '#' + (v || 'ffffff'); well.classList.toggle('unset', !v);
+        for (const b of dots) b.setAttribute('aria-pressed', b.dataset.c === v);
+        if (auto) auto.classList.toggle('primary', !v);
+      };
+      const put = (v, delay) => { set(v, delay); show(); };
+      show();
+      ctl = [h('div', { class: 'colors' }, auto, dots, h('span', { class: 'pickcolor' }, well, inp))];
       break;
     }
     case 'time': {

@@ -96,6 +96,29 @@ for (const scheme of ['light', 'dark']) {
   await wait(100);
   s = await lastSet();
   ok(s.params.Aquarium.hash === 'pixels=200&event=shark&debug', `select writes value (got ${s.params.Aquarium.hash})`);
+  // Colors, and options that only show for one choice of another
+  await page.click('.item:has-text("Code Rain")');
+  ok(!(await page.isVisible('#p-text')) && await page.isVisible('#p-words'), 'own rain color hidden until chosen, message color shown');
+  await page.selectOption('#p-color', 'custom');
+  ok(await page.isVisible('#p-text'), 'choosing "Your own color" shows the picker');
+  if (SHOTS) await page.screenshot({ path: `${SHOTS}/settings-${scheme}-colors.png` });
+  await page.click('.row:has(#p-text) .swatch[data-c="ff9a3c"]');
+  await page.fill('#p-words', '#FD4'); await page.press('#p-words', 'Enter');
+  await wait(100);
+  s = await lastSet();
+  ok(s.params['Code Rain'].hash === 'color=custom&text=ff9a3c&words=ffdd44', `swatch and typed color saved (got ${s.params['Code Rain'].hash})`);
+  await page.locator('.row:has(#p-tips) input[type=color]').fill('#12ab34');
+  await wait(900);
+  s = await lastSet();
+  ok(s.params['Code Rain'].values.tips === '12ab34' && (await page.inputValue('#p-tips')) === '#12ab34', 'color picker saved');
+  await page.fill('#p-words', 'nonsense'); await page.press('#p-words', 'Enter');
+  ok((await page.inputValue('#p-words')) === '#ffdd44', 'a color that is not one is refused');
+  await page.click('.row:has(#p-words) button:has-text("Mixed")');
+  await page.selectOption('#p-color', 'green');
+  await wait(100);
+  s = await lastSet();
+  ok(!('words' in s.params['Code Rain'].values) && !(await page.isVisible('#p-text')), 'back to automatic; picker hidden again');
+  await page.click('.item:has-text("Aquarium")');
   // Setting back to default removes it
   await page.locator('#p-pixels').fill('240');
   await wait(900);
