@@ -156,6 +156,22 @@ using System; using System.Runtime.InteropServices;
 public static class M {
   [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
   [DllImport("user32.dll")] public static extern void mouse_event(uint f, uint x, uint y, uint d, UIntPtr e);
+  [StructLayout(LayoutKind.Sequential)] public struct PT { public int X, Y; }
+  [DllImport("user32.dll")] static extern bool GetCursorPos(out PT p);
+  [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(PT p);
+  [DllImport("user32.dll")] static extern IntPtr GetAncestor(IntPtr h, uint f);
+  [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+  [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern int GetClassName(IntPtr h, System.Text.StringBuilder s, int n);
+  [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern int GetWindowText(IntPtr h, System.Text.StringBuilder s, int n);
+  public static string Under() {      // the window under the pointer and its parents
+    PT p; GetCursorPos(out p); string res = p.X + "," + p.Y + ":"; IntPtr root = GetAncestor(WindowFromPoint(p), 2);
+    for (IntPtr h = WindowFromPoint(p); h != IntPtr.Zero; h = h == root ? IntPtr.Zero : GetAncestor(h, 1)) {
+      var c = new System.Text.StringBuilder(200); GetClassName(h, c, 200); var t = new System.Text.StringBuilder(200); GetWindowText(h, t, 200);
+      uint pid; GetWindowThreadProcessId(h, out pid); string n = "?"; try { n = System.Diagnostics.Process.GetProcessById((int)pid).ProcessName; } catch { }
+      res += " < " + c + " '" + t + "' (" + n + ")";
+    }
+    return res;
+  }
 }
 "@
 $mt = "$env:USERPROFILE\Pictures\Backgrounds\MouseTest"
@@ -191,6 +207,7 @@ foreach ($on in $false, $true) {
   Start-Sleep 2
   Move-Mouse 0.6 0.6
   if (-not $on) { $c = Page-Colour 'off'; Check ($c -eq 'black') "mouse reactions off: the page hears nothing ($c)"; continue }
+  Write-Host "  pointer over $([M]::Under())"
   $c = Page-Colour 'move'; Check ($c -eq 'green') "mouse reactions on: the page follows the pointer ($c)"
   [M]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero); [M]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero)
   $c = Page-Colour 'click'; Check ($c -eq 'blue') "a click on the desktop reaches the page ($c)"
