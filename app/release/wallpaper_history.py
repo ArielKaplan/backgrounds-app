@@ -5,6 +5,8 @@ content with CRLF normalised to LF) of every version of it in git history plus t
 The app uses it when updating the copies in Pictures/Backgrounds: a copy whose files all match a version we
 ever shipped is "unedited" and gets replaced by the new version; anything else was edited and is left alone.
 Keys are "<Name>/<file>" with the "Wallpaper - " prefix removed (the folder name used in the app).
+Wallpapers that were removed from the repo are listed too: names here that the app no longer bundles are how it
+knows which old built-ins to retire (unedited copies go to the Trash / Recycle Bin).
 
 Usage: wallpaper_history.py REPO_ROOT OUT.json     (without git history: current files only)
 """
@@ -35,7 +37,9 @@ for d in dirs:
 
 try:
     seen_blobs = set()
-    for d in dirs:
+    # every top-level "Wallpaper - X" folder that ever had an index.html, present or removed
+    past = {p.split("/")[0] for p in git("log", "--format=", "--name-only", "-z", "HEAD", "--", ":(glob)Wallpaper - */index.html").decode().replace("\n", "\0").split("\0") if p.startswith("Wallpaper - ")}
+    for d in sorted(set(dirs) | past):
         name = d[len("Wallpaper - "):]
         commits = git("rev-list", "HEAD", "--", d).decode().split()
         for c in commits:

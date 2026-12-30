@@ -154,7 +154,7 @@ namespace Backgrounds
 
         /// After an update: adds new built-in wallpapers, and replaces copies the user never edited (every file
         /// matches some version we shipped, per wallpaper-history.json) with the new version. Edited copies and
-        /// built-ins the user deleted are left alone. Returns what changed.
+        /// built-ins the user deleted are left alone. Built-ins that were dropped from the app are retired. Returns what changed.
         public List<string> SyncBuiltins()
         {
             var changed = new List<string>();
@@ -188,6 +188,7 @@ namespace Backgrounds
                     else Log.Write("sync: keeping edited wallpaper " + name);
                     known.Add(name);
                 }
+                changed.AddRange(RetireBuiltins(history, known));
                 cfg["knownBuiltins"] = known.ToList();
                 cfg["syncedVersion"] = Updater.CurrentVersion;
                 Save();
@@ -195,6 +196,43 @@ namespace Backgrounds
             }
             catch (Exception e) { Log.Write("sync built-ins: " + e.Message); }
             return changed;
+        }
+
+        /// Built-ins that this version no longer includes: copies the user never edited go to the Recycle Bin, edited
+        /// ones stay. Screens that were showing one get the default wallpaper.
+        List<string> RetireBuiltins(Dictionary<string, HashSet<string>> history, HashSet<string> known)
+        {
+            var bundled = new HashSet<string>(Directory.GetDirectories(BundledWallpapers).Select(Path.GetFileName));
+            var gone = new List<string>();
+            if (bundled.Count == 0) return gone;
+            foreach (var name in history.Keys.Select(k => k.Split('/')[0]).Distinct().Where(n => !bundled.Contains(n)).OrderBy(n => n))
+            {
+                string dir = Path.Combine(Folder, name);
+                if (!System.IO.File.Exists(Path.Combine(dir, "index.html"))) continue;
+                try
+                {
+                    bool unedited = Directory.GetFiles(dir, "*", SearchOption.AllDirectories).All(f =>
+                    {
+                        string leaf = Path.GetFileName(f).ToLowerInvariant();
+                        if (leaf == "desktop.ini" || leaf == "thumbs.db" || leaf == ".ds_store") return true;
+                        return history.TryGetValue(name + "/" + f.Substring(dir.Length + 1).Replace('\\', '/'), out var h) && h.Contains(Fingerprint(f));
+                    });
+                    if (!unedited) { Log.Write("sync: keeping edited wallpaper " + name); continue; }
+                    Microsoft.VisualBasic.FileIO.FileSystem.DeleteDirectory(dir, Microsoft.VisualBasic.FileIO.UIOption.OnlyErrorDialogs,
+                        Microsoft.VisualBasic.FileIO.RecycleOption.SendToRecycleBin);
+                    gone.Add(name); known.Remove(name);
+                }
+                catch (Exception e) { Log.Write("retire " + name + ": " + e.Message); }
+            }
+            if (gone.Count == 0) return gone;
+            string next = System.IO.File.Exists(Path.Combine(Folder, "Aquarium", "index.html")) ? "Aquarium" : Scan().FirstOrDefault()?.Id;
+            if (next != null)
+            {
+                if (Settings.TryGetValue("wallpaper", out var w) && gone.Contains(w as string)) Settings["wallpaper"] = next;
+                if (Settings.TryGetValue("screens", out var sc) && sc is Dictionary<string, object> screens)
+                    foreach (var k in screens.Keys.ToList()) if (gone.Contains(screens[k] as string)) screens[k] = next;
+            }
+            return gone.Select(n => n + " (retired)").ToList();
         }
 
         static bool Unedited(string src, string dest, string name, Dictionary<string, HashSet<string>> history)

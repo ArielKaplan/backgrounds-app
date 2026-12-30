@@ -26,6 +26,7 @@ const wallpapers = readdirSync(ROOT).filter(d => d.startsWith('Wallpaper - ') &&
 // Extra fixtures: no settings block (header fallback), and a broken settings block.
 const aq = wallpapers.find(w => w.id === 'Aquarium');
 wallpapers.push({ id: 'Zz Header Only', name: 'Zz Header Only', manifest: null, header: aq.header.replace(/<script type="application\/json"[\s\S]*?<\/script>/, '') });
+wallpapers.push({ id: 'Zz Action', name: 'Zz Action', manifest: '{ "params": [ { "key": "reset", "label": "Start again", "type": "action" } ] }', header: '' });
 wallpapers.push({ id: 'Zz Broken', name: 'Zz Broken', manifest: '{ "params": [ oops ] }', header: aq.header });
 
 let failures = 0;
@@ -156,12 +157,12 @@ for (const scheme of ['light', 'dark']) {
   ok(s.wallpaper === 'Room', 'Use as wallpaper sets it');
 
   // Action param: needs two clicks
-  await page.click('.item:has-text("Ant Farm")');
+  await page.click('.item:has-text("Zz Action")');
   await page.click('#p-reset');
   ok(!(await page.evaluate(() => window.__calls.some(c => c.cmd === 'reloadOnce'))), 'action not run on first click');
   await page.click('#p-reset');
   const once = await page.evaluate(() => window.__calls.find(c => c.cmd === 'reloadOnce'));
-  ok(once && once.args.wallpaper === 'Ant Farm' && once.args.extra === 'reset', 'action runs reloadOnce on second click');
+  ok(once && once.args.wallpaper === 'Zz Action' && once.args.extra === 'reset', 'action runs reloadOnce on second click');
 
   // Header-only and broken fixtures
   await page.click('.item:has-text("Zz Header Only")');
@@ -180,10 +181,10 @@ for (const scheme of ['light', 'dark']) {
   await wait(100);
   s = await lastSet();
   ok(s.arrangement === 'perScreen' && s.screens.A === 'Room' && s.screens.B === 'Room', 'per-screen seeds each screen with the current wallpaper');
-  await page.locator('#screenRows select').nth(1).selectOption('City');
+  await page.locator('#screenRows select').nth(1).selectOption('Space');
   await wait(100);
   s = await lastSet();
-  ok(s.screens.B === 'City' && s.screens.A === 'Room', 'per-screen choice for the second screen');
+  ok(s.screens.B === 'Space' && s.screens.A === 'Room', 'per-screen choice for the second screen');
   if (SHOTS) await page.screenshot({ path: `${SHOTS}/settings-${scheme}-general.png` });
   await page.click('#arrangement button[data-v="main"]');
   await wait(100);
@@ -198,7 +199,7 @@ for (const scheme of ['light', 'dark']) {
   s = await lastSet();
   ok(s.freezeOnBattery === true && !('pauseOnBattery' in s), 'freeze-on-battery toggle saved, old key dropped');
   ok(!(await page.isChecked('#g-mouse')), 'mouse reactions are off by default');
-  ok((await page.textContent('#mouse-help')).startsWith("Aquarium, Code Rain, Noah's Ark and Zen Garden react"), 'says which wallpapers react');
+  ok(/Aquarium, .*Code Rain.* and /.test(await page.textContent('#mouse-help')) && (await page.textContent('#mouse-help')).includes("Noah's Ark"), 'says which wallpapers react');
   await page.check('#g-mouse', { force: true });
   await wait(100);
   s = await lastSet();
@@ -234,7 +235,7 @@ for (const scheme of ['light', 'dark']) {
   // Per-screen buttons in detail view
   await page.click('#arrangement button[data-v="perScreen"]');
   await page.click('#tab-wallpapers');
-  await page.click('.item:has-text("Train")');
+  await page.click('.item:has-text("Dungeon")');
   if (SHOTS) await page.screenshot({ path: `${SHOTS}/settings-${scheme}-perscreen.png` });
   ok(await page.locator('#detail .actions button:has-text("Built-in Display")').count() === 1, 'per-screen use buttons shown');
 

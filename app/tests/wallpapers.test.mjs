@@ -57,7 +57,6 @@ const MOUSE_CHECKS = {
   'Code Rain': [['', `part > 0.5 && heat.some(h => h > 0)`, `world.ripples.length > 0`, `part < 0.05`]],
   'Aquarium': ['', 'reef', 'kelp', 'deep', 'polar', 'mangrove'].map(e => [e && 'ecosystem=' + e, `visitors.length > 0 || !freeFish().length`, `world.food.length > 0`, `visitors.length === 0`]),
   'Noahs Ark': [['time=12:00&weather=clear', `!watchers().length || watchers().some(a => a.f === Math.sign(fromScreen(mouse.x, mouse.y)[0] - a.x))`, `world.items.some(i => i.mouse)`, `!mouse.on && !watchers().length`]],
-  'Zen Garden': ['spring', 'summer', 'autumn', 'winter'].map(s => ['time=12:00&season=' + s, `world.koiCall && world.koiCall.mouse`, `world.ripples.length > 0`, `!world.koiCall || !world.koiCall.mouse`]),
 };
 console.log('\n[mouse]');
 for (const d of ONLY === 'load' ? [] : dirs) {

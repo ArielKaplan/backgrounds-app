@@ -136,7 +136,7 @@ final class Store {
 
     /// After an update: adds new built-in wallpapers, and replaces copies the user never edited (every file
     /// matches some version we shipped, per wallpaper-history.json) with the new version. Edited copies and
-    /// built-ins the user deleted are left alone.
+    /// built-ins the user deleted are left alone. Built-ins that were dropped from the app are retired.
     @discardableResult
     func syncBuiltins() -> [String] {
         let fm = FileManager.default
@@ -169,11 +169,41 @@ final class Store {
             }
             if any { changed.append(name + " (updated)") }
         }
+        changed += retireBuiltins(history: history, known: &known)
         extra["knownBuiltins"] = Array(known).sorted()
         extra["syncedVersion"] = Updater.currentVersion
         save()
         if !changed.isEmpty { NSLog("Backgrounds: synced built-in wallpapers: \(changed.joined(separator: ", "))") }
         return changed
+    }
+
+    /// Built-ins that this version no longer includes: copies the user never edited go to the Trash, edited ones
+    /// stay. Screens that were showing one get the default wallpaper.
+    private func retireBuiltins(history: [String: Set<String>], known: inout Set<String>) -> [String] {
+        let fm = FileManager.default
+        let bundled = Set(Self.bundledFolders().map { $0.lastPathComponent })
+        guard !bundled.isEmpty else { return [] }
+        var gone = Set<String>()
+        for name in Set(history.keys.compactMap { $0.split(separator: "/").first.map(String.init) }).subtracting(bundled).sorted() {
+            let dir = folder.appendingPathComponent(name, isDirectory: true)
+            guard fm.fileExists(atPath: dir.appendingPathComponent("index.html").path) else { continue }
+            let unedited = Self.files(in: dir).allSatisfy { rel in
+                if rel.hasSuffix(".DS_Store") { return true }
+                guard let h = Self.fingerprint(dir.appendingPathComponent(rel)) else { return false }
+                return history[name + "/" + rel]?.contains(h) ?? false
+            }
+            guard unedited else { NSLog("Backgrounds: keeping edited wallpaper \(name)"); continue }
+            do { try fm.trashItem(at: dir, resultingItemURL: nil); gone.insert(name); known.remove(name) }
+            catch { NSLog("Backgrounds: could not retire \(name): \(error.localizedDescription)") }
+        }
+        guard !gone.isEmpty else { return [] }
+        let next = fm.fileExists(atPath: folder.appendingPathComponent("Aquarium/index.html").path) ? "Aquarium" : scan().first?.id
+        if let w = settings["wallpaper"] as? String, gone.contains(w) { settings["wallpaper"] = next }
+        if var screens = settings["screens"] as? [String: Any] {
+            for (k, v) in screens where gone.contains(v as? String ?? "") { screens[k] = next }
+            settings["screens"] = screens
+        }
+        return gone.sorted().map { $0 + " (retired)" }
     }
 
     private static func files(in dir: URL) -> [String] {

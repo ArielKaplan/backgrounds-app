@@ -139,7 +139,7 @@ away from the desktop. The three built-in ones also follow the pointer in a brow
 
 Types: `range` (slider), `number`, `select`, `color` (`rrggbb` without `#`; optional `"swatches": ["ff8800", …]`, and
 `"auto": "White"` adds a button with that label for "not set"), `toggle` (adds a bare `#key`), `text`, `time` (`HH:MM`), and
-`action` (a button that reloads the page once with `#key`, e.g. the Ant Farm's "Start a new colony").
+`action` (a button that reloads the page once with `#key`, e.g. "Start again").
 `"when": ["color", "custom"]` shows an option only while another one has that value.
 `"group": "testing"` puts an option under *Testing options*. Only values that differ from `default` are
 written into the hash, so *Reset to defaults* simply clears them. Without a block, the settings panel falls

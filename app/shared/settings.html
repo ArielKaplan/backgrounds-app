@@ -576,8 +576,9 @@ function renderGeneral() {
   $('#g-battery').checked = s.freezeOnBattery;
   $('#g-mouse').checked = s.mouseReactions;
   const react = S.wallpapers.filter(w => manifestFor(w).mouse).map(displayName);
-  $('#mouse-help').textContent = (react.length ? react.join(', ').replace(/, ([^,]*)$/, ' and $1') + (react.length > 1 ? ' react' : ' reacts') : 'Wallpapers that can will react') +
-    ' when you move or click on the empty desktop. Your icons and windows work as usual.';
+  const names = react.join(', ').replace(/, ([^,]*)$/, ' and $1');
+  $('#mouse-help').textContent = (react.length > 5 ? react.length + ' of your wallpapers react' : names ? names + (react.length > 1 ? ' react' : ' reacts') : 'Wallpapers that can will react') +
+    ' when you move or click on the empty desktop' + (react.length > 5 ? ': ' + names : '') + '. Your icons and windows work as usual.';
   renderSaver();
   $('#folder').textContent = S.folder || '';
   $('#folder').title = S.folder || '';

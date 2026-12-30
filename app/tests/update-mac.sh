@@ -22,12 +22,12 @@ PUB=$(openssl ec -in "$W/key.pem" -pubout -outform DER 2>/dev/null | tail -c 64 
 echo "== building old (0.9.0)"
 VERSION=0.9.0 UPDATE_PUBLIC_KEY="$PUB" UPDATE_FEED="$FEED" OUT="$W/old" app/mac/build.sh > "$W/build-old.log" 2>&1 || { tail -30 "$W/build-old.log"; exit 1; }
 # The "new" version changes two wallpapers and adds one.
-echo "<!-- v99 -->" >> "Wallpaper - Sheep/index.html"
+echo "<!-- v99 -->" >> "Wallpaper - Space/index.html"
 echo "<!-- v99 -->" >> "Wallpaper - Aquarium/index.html"
 mkdir -p "Wallpaper - Zz New"; printf '<!doctype html><title>New</title><body style="margin:0;background:#2a6">' > "Wallpaper - Zz New/index.html"
 echo "== building new (99.0.0)"
 VERSION=99.0.0 UPDATE_PUBLIC_KEY="$PUB" UPDATE_FEED="$FEED" OUT="$W/new" app/mac/build.sh > "$W/build-new.log" 2>&1 || { tail -30 "$W/build-new.log"; exit 1; }
-git checkout -- "Wallpaper - Sheep/index.html" "Wallpaper - Aquarium/index.html"; rm -rf "Wallpaper - Zz New"
+git checkout -- "Wallpaper - Space/index.html" "Wallpaper - Aquarium/index.html"; rm -rf "Wallpaper - Zz New"
 cp "$W/new/Backgrounds-mac.zip" "$W/srv/"
 
 python3 -m venv "$W/venv" && "$W/venv/bin/pip" install -q cryptography
@@ -60,11 +60,18 @@ log show --start "$(date -r $T0 '+%Y-%m-%d %H:%M:%S')" --predicate 'process == "
 
 # The user edits one built-in wallpaper and deletes another.
 echo "<!-- my edit -->" >> "$PICS/Aquarium/index.html"
-rm -rf "$PICS/Meadow"
+rm -rf "$PICS/Dungeon"
+# Two wallpapers from older versions that the app no longer includes: one as shipped (and in use), one edited.
+for n in Sheep City; do
+  R=$(git rev-list -n1 HEAD -- "Wallpaper - $n/index.html"); mkdir -p "$PICS/$n"
+  git show "$R^:Wallpaper - $n/index.html" > "$PICS/$n/index.html"
+done
+echo "<!-- my edit -->" >> "$PICS/City/index.html"
 pkill -x Backgrounds; sleep 2
 python3 - "$SUPPORT/config.json" <<'PY'
 import json, sys
 p = sys.argv[1]; c = json.load(open(p))
+c.setdefault("settings", {})["wallpaper"] = "Sheep"
 for k in ("lastUpdateCheck", "notifiedVersion"): c.pop(k, None)
 json.dump(c, open(p, "w"))
 PY
@@ -79,10 +86,13 @@ check 'pgrep -x Backgrounds >/dev/null' 'new version relaunched'
 check 'ps -o command= -p "$(pgrep -x Backgrounds | head -1)" | grep -q "$APP"' 'running from the same place'
 check '[ ! -e "$APP.old" ] && ! ls -d "$HOME/Applications/".Backgrounds-*-update.app >/dev/null 2>&1' 'no leftovers'
 check 'codesign --verify "$APP"' 'updated app signature intact'
-check 'grep -q "v99" "$PICS/Sheep/index.html"' 'unedited built-in wallpaper updated'
+check 'grep -q "v99" "$PICS/Space/index.html"' 'unedited built-in wallpaper updated'
 check 'grep -q "my edit" "$PICS/Aquarium/index.html" && ! grep -q "v99" "$PICS/Aquarium/index.html"' 'edited wallpaper kept as the user left it'
 check '[ -f "$PICS/Zz New/index.html" ]' 'new built-in wallpaper added'
-check '[ ! -e "$PICS/Meadow" ]' 'deleted wallpaper not brought back'
+check '[ ! -e "$PICS/Dungeon" ]' 'deleted wallpaper not brought back'
+check '[ ! -e "$PICS/Sheep" ]' 'retired wallpaper removed'
+check 'grep -q "my edit" "$PICS/City/index.html"' 'retired wallpaper the user had edited is kept'
+check 'python3 -c "import json,sys; sys.exit(json.load(open(sys.argv[1]))[\"settings\"][\"wallpaper\"] != \"Aquarium\")" "$SUPPORT/config.json"' 'a retired wallpaper that was in use is replaced'
 check 'grep -q "\"syncedVersion\" *: *\"99.0.0\"" "$SUPPORT/config.json"' 'sync recorded'
 screencapture -x "$SHOTS/mac-update-done.png" || true
 echo "--- http.log"; cat "$W/http.log"

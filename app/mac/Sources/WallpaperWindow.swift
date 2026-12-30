@@ -54,7 +54,7 @@ final class WallpaperWindow: NSWindow, WKNavigationDelegate {
 
     private func makeWebView() -> WKWebView {
         let cfg = WKWebViewConfiguration()
-        cfg.websiteDataStore = .default()              // persistent: localStorage survives (Ant Farm colony, caches)
+        cfg.websiteDataStore = .default()              // persistent: localStorage survives (saved progress, caches)
         cfg.mediaTypesRequiringUserActionForPlayback = []
         cfg.suppressesIncrementalRendering = true
         let wv = WKWebView(frame: contentView!.bounds, configuration: cfg)
@@ -67,7 +67,7 @@ final class WallpaperWindow: NSWindow, WKNavigationDelegate {
     }
 
     /// Loads `url` (a file URL with the options in its #hash). `extra` is appended to the hash for this load
-    /// only (one-off actions such as the Ant Farm's "reset").
+    /// only (one-off actions such as a "start again" button).
     func show(wallpaper: Wallpaper, hash: String, extra: String? = nil, force: Bool = false) {
         let url = Self.url(for: wallpaper.file, hash: hash)
         let fullHash = extra.map { hash.isEmpty ? $0 : hash + "&" + $0 } ?? hash

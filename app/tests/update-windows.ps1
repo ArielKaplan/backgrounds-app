@@ -34,14 +34,14 @@ Write-Host '== building old (0.9.0)'
 pwsh -NoProfile -File app\windows\build.ps1 -Version 0.9.0 -PublicKey $pub -Feed $feedUrl -Out "$W\old" | Out-Null
 if ($LASTEXITCODE) { throw 'old build failed' }
 # The "new" version changes two wallpapers and adds one.
-Add-Content 'Wallpaper - Sheep\index.html' '<!-- v99 -->'
+Add-Content 'Wallpaper - Space\index.html' '<!-- v99 -->'
 Add-Content 'Wallpaper - Aquarium\index.html' '<!-- v99 -->'
 New-Item -ItemType Directory -Force 'Wallpaper - Zz New' | Out-Null
 Set-Content 'Wallpaper - Zz New\index.html' '<!doctype html><title>New</title><body style="margin:0;background:#2a6">'
 Write-Host '== building new (99.0.0)'
 pwsh -NoProfile -File app\windows\build.ps1 -Version 99.0.0 -PublicKey $pub -Feed $feedUrl -Out "$W\new" | Out-Null
 if ($LASTEXITCODE) { throw 'new build failed' }
-git checkout -- 'Wallpaper - Sheep/index.html' 'Wallpaper - Aquarium/index.html'
+git checkout -- 'Wallpaper - Space/index.html' 'Wallpaper - Aquarium/index.html'
 Remove-Item 'Wallpaper - Zz New' -Recurse -Force
 Copy-Item "$W\new\Backgrounds-windows.zip" "$W\srv\"
 
@@ -71,9 +71,17 @@ Check ((Get-Content "$env:LOCALAPPDATA\Backgrounds\log.txt" -Raw) -match 'signat
 
 # The user edits one built-in wallpaper and deletes another.
 Add-Content "$pics\Aquarium\index.html" '<!-- my edit -->'
-Remove-Item "$pics\Meadow" -Recurse -Force
+Remove-Item "$pics\Dungeon" -Recurse -Force
+# Two wallpapers from older versions that the app no longer includes: one as shipped (and in use), one edited.
+foreach ($n in 'Sheep', 'City') {
+  $rev = git rev-list -n1 HEAD -- "Wallpaper - $n/index.html"
+  New-Item -ItemType Directory -Force "$pics\$n" | Out-Null
+  cmd /c "git show ""$rev~1:Wallpaper - $n/index.html"" > ""$pics\$n\index.html"""
+}
+Add-Content "$pics\City\index.html" '<!-- my edit -->'
 Get-Process Backgrounds | Stop-Process -Force; Start-Sleep 2
 $cfg = Get-Content "$support\config.json" -Raw | ConvertFrom-Json
+$cfg.settings | Add-Member -NotePropertyName wallpaper -NotePropertyValue 'Sheep' -Force
 $cfg.PSObject.Properties.Remove('lastUpdateCheck'); $cfg.PSObject.Properties.Remove('notifiedVersion')
 $cfg | ConvertTo-Json -Depth 20 | Set-Content "$support\config.json"
 
@@ -87,13 +95,16 @@ Check (Running) 'new version relaunched from the same folder'
 Check (@(Get-Process Backgrounds -ErrorAction SilentlyContinue).Count -eq 1) 'exactly one copy running'
 Check (@(Get-ChildItem $install -Recurse -Filter '*.bgold-*').Count -eq 0) 'old files cleaned up'
 Check (Test-Path "$install\Wallpapers\Zz New\index.html") 'bundled wallpapers updated in the app folder'
-Check ((Get-Content "$pics\Sheep\index.html" -Raw) -match 'v99') 'unedited built-in wallpaper updated'
+Check ((Get-Content "$pics\Space\index.html" -Raw) -match 'v99') 'unedited built-in wallpaper updated'
 $aq = Get-Content "$pics\Aquarium\index.html" -Raw
 Check ($aq -match 'my edit' -and $aq -notmatch 'v99') 'edited wallpaper kept as the user left it'
 Check (Test-Path "$pics\Zz New\index.html") 'new built-in wallpaper added'
 Check (@(Get-ChildItem $pics -Recurse -Filter '*.bgold-*').Count -eq 0) 'no update leftovers copied into the wallpapers folder'
-Check ((Get-Content "$env:LOCALAPPDATA\Backgrounds\log.txt" -Raw) -notmatch 'Ant Farm \(updated\)') 'unchanged wallpapers are not touched'
-Check (-not (Test-Path "$pics\Meadow")) 'deleted wallpaper not brought back'
+Check ((Get-Content "$env:LOCALAPPDATA\Backgrounds\log.txt" -Raw) -notmatch 'Aurora \(updated\)') 'unchanged wallpapers are not touched'
+Check (-not (Test-Path "$pics\Dungeon")) 'deleted wallpaper not brought back'
+Check (-not (Test-Path "$pics\Sheep")) 'retired wallpaper removed'
+Check ((Get-Content "$pics\City\index.html" -Raw) -match 'my edit') 'retired wallpaper the user had edited is kept'
+Check ((Get-Content "$support\config.json" -Raw) -match '"wallpaper":"Aquarium"') 'a retired wallpaper that was in use is replaced'
 Check ((Get-Content "$support\config.json" -Raw) -match '"syncedVersion":"99.0.0"') 'sync recorded'
 
 Write-Host '--- log.txt'
