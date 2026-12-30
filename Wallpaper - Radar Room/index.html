@@ -509,7 +509,7 @@ const IDLE = bag(['ALL QUIET', 'STILL QUIET', 'MOTH. NOT LOGGED', 'COFFEE BREAK'
 
 // ---------------------------------------------------------------- frame
 function resize() {
-  if (!sizeLines()) return; director.cur = null; director.name = ''; director.calm(); R = min(H * 0.415, W * 0.45); CX = W / 2; CY = H * 0.475; sideW = PANELS ? (W - R * 2 - 110) / 2 : 0;
+  if (!sizeLines()) return; director.cur = null; director.name = ''; director.calm(); R = min(H * 0.415, W * 0.41); CX = W / 2; CY = H * 0.475; sideW = PANELS ? (W - R * 2 - 110) / 2 : 0;
   coast = finely(PLACES[where] ? PLACES[where]().map(p => p.map((v, i) => i % 2 ? CY + v * R : CX + v * R)) : [], 16); echoes = []; pings = []; contacts = [0, 1, 2].map(() => { const c = traffic(), k = rand(4, 24); c.x += c.vx * k; c.y += c.vy * k; return c; }); if (!logs.length) { log('NIGHT SHIFT STARTS'); log('SWITCHED IT ON'); }
 }
 let idle = 20, sweepA = 0;
