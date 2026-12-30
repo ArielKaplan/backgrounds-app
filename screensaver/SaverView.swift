@@ -56,6 +56,7 @@ final class BackgroundsSaverView: ScreenSaverView, WKNavigationDelegate, WKScrip
 
     override func startAnimation() {
         super.startAnimation()
+        say("startAnimation%@", webView == nil ? "" : " (already playing)")
         guard webView == nil else { return }
         triedFallback = false; reloads = 0
         // One turn later the view is in its window, so the right screen is known.
