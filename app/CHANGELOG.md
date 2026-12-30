@@ -10,6 +10,7 @@ so write it for users. Add a new section at the top before tagging a release.
   - A display shows each city's local time.
   - 27 events, some that only happen in one city: fog rolls into San Francisco, Big Ben strikes, and the Eiffel Tower sparkles.
 - Neon Signs is gone. Its folder moves to the Trash (Recycle Bin on Windows). If you changed it yourself, your copy stays. If it was your wallpaper, that screen now shows Aquarium.
+- Windows: files left over from an update are now cleaned up even if Windows is still holding on to them for a moment.
 
 ## 2.0.0
 Eight new wallpapers in the spirit of Code Rain: dark, glowing, calm most of the time, and full of surprises. Each has 20 to 26 events that come and go, four rare ones, its own colors, and room for your own messages.

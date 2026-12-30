@@ -174,16 +174,28 @@ namespace Backgrounds
             }
         }
 
-        /// Removes files left over from the last update (they were in use then).
+        /// Removes files left over from the last update (they were in use then). Windows can hold on to one for a few
+        /// seconds after the old version has quit, so whatever is left is tried again in the background. Only files
+        /// that were there at the start: an update installed later renames its own files aside and may need them back.
         public static void CleanupOldFiles()
         {
             try
             {
                 // Not Store.AppDir: touching Store would initialise it (and sync wallpapers) before this cleanup.
-                foreach (var f in Directory.GetFiles(AppDomain.CurrentDomain.BaseDirectory, "*.bgold-*", SearchOption.AllDirectories))
-                    try { File.Delete(f); } catch { }
+                var left = new List<string>(Directory.GetFiles(AppDomain.CurrentDomain.BaseDirectory, "*.bgold-*", SearchOption.AllDirectories));
+                left.RemoveAll(TryDelete);
+                if (left.Count > 0) Task.Run(async () =>
+                {
+                    for (int i = 0; i < 60 && left.Count > 0; i++) { await Task.Delay(1000); left.RemoveAll(TryDelete); }
+                    if (left.Count > 0) Log.Write("update leftovers still in use: " + string.Join(", ", left));
+                });
             }
             catch { }
+        }
+
+        static bool TryDelete(string file)
+        {
+            try { File.Delete(file); return true; } catch { return false; }
         }
 
         static bool CanWrite(string dir)
