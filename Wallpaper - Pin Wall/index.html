@@ -1,0 +1,360 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Pin Wall Wallpaper</title>
+<script type="application/json" id="wallpaper-settings">
+{
+ "about": "Settings panel for the Backgrounds app. Each param is one #key=value option of this page.",
+ "name": "Pin Wall",
+ "description": "A wall of metal pins that breathes in slow waves. Now and then hands, faces, words and creatures press through from behind.",
+ "mouse": "Pins sink softly under the pointer. Click to send a ripple.",
+ "params": [
+  {"key": "metal", "label": "Pins", "type": "select", "default": "steel", "options": [["steel", "Steel"], ["brass", "Brass"], ["copper", "Copper"], ["black", "Black chrome"], ["white", "White enamel"]]},
+  {"key": "light", "label": "Light", "type": "select", "default": "dusk", "options": [["dusk", "Warm and blue"], ["white", "Plain white"], ["neon", "Pink and cyan"], ["aurora", "Green and violet"], ["fire", "Fire"], ["drift", "Slowly changing"]]},
+  {"key": "messages", "label": "Your messages", "type": "text", "default": "", "placeholder": "Hi Sam|Call Mom|Go outside", "help": "Separate them with | . They are mixed in with the built-in ones."},
+  {"key": "only", "label": "Only my messages", "type": "toggle", "default": false, "help": "Leaves out the built-in messages."},
+  {"key": "events", "label": "Events", "type": "select", "default": "normal", "options": [["off", "Off"], ["calm", "Now and then"], ["normal", "Normal"], ["busy", "Often"]]},
+  {"key": "pins", "label": "Pins from top to bottom", "type": "range", "min": 40, "max": 150, "step": 5, "default": 95},
+  {"key": "waves", "label": "Waves", "type": "range", "min": 0, "max": 2, "step": 0.1, "default": 1},
+  {"key": "pace", "label": "Speed of the waves", "type": "range", "min": 0.2, "max": 3, "step": 0.1, "default": 1},
+  {"key": "bright", "label": "Brightness", "type": "range", "min": 0.3, "max": 1.3, "step": 0.05, "default": 1, "help": "Turn down for a calmer desktop behind your icons."},
+  {"key": "event", "label": "Repeat one event", "type": "select", "group": "testing", "default": "", "options": [["", "Off (normal)"], ["words", "words"], ["handprint", "handprint"], ["wake", "wake"], ["rain", "rain"], ["ball", "ball"], ["walk", "walk"], ["paws", "paws"], ["serpent", "serpent"], ["swimmers", "swimmers"], ["whalesong", "whalesong"], ["bars", "bars"], ["time", "time"], ["bigben", "bigben"], ["stadium", "stadium"], ["skyline", "skyline"], ["gears", "gears"], ["mandala", "mandala"], ["heartbeat", "heartbeat"], ["knock", "knock"], ["moles", "moles"], ["doodle", "doodle"], ["flowers", "flowers"], ["planet", "planet"], ["quake", "quake"], ["catnap", "catnap"], ["dominoes", "dominoes"], ["dragon", "dragon (rare)"], ["unicorn", "unicorn (rare)"], ["peek", "peek (rare)"], ["crowd", "crowd (rare)"], ["all", "All, one after another"]]},
+  {"key": "speed", "label": "Time speed", "type": "range", "min": 0.25, "max": 10, "step": 0.25, "default": 1, "group": "testing", "help": "Runs time faster (for testing)."},
+  {"key": "debug", "label": "Debug overlay", "type": "toggle", "default": false, "group": "testing"}
+ ]
+}
+</script>
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #040405; }
+  canvas { width: 100vw; height: 100vh; display: block; }
+  #dbg { position: fixed; left: 8px; bottom: 8px; color: #fff; background: #000a; font: 12px monospace; padding: 3px 6px; }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<script>
+'use strict';
+/* =====================================================================
+   PIN WALL: thousands of metal pins, and something behind them
+   Options (add to the end of the address, joined with &):
+     #metal=steel  steel brass copper black white      #light=dusk  dusk white neon aurora fire drift
+     #pins=95  from top to bottom      #waves=1  #pace=1
+     #messages=Hi|Yo    your own messages, separated by |      #only  leaves out the built-in ones
+     #events=normal     off calm normal busy      #bright=1
+     #event=name        test mode: repeat one event (or "all" to cycle through every event)
+     #speed=3           run time faster (for testing)      #debug  show the current event
+     #mouse             follow the pointer in a browser (in the app: Settings, General, "React to the mouse")
+   Events: words handprint wake rain ball walk paws serpent swimmers whalesong bars time bigben stadium
+           skyline gears mandala heartbeat knock moles doodle flowers planet quake catnap dominoes
+           rare: dragon unicorn peek crowd
+   How it works: every pin has a height that eases toward a target. The waves set the targets, events press shapes on top
+   (bump(), cap(), stamp()), and a shader draws each pin as a small metal head with light, shadow and a shaft.
+   Shapes use units: the screen is 100 high and WW wide.
+   ===================================================================== */
+// ---------------------------------------------------------------- options and small helpers
+const params = new URLSearchParams(location.hash.slice(1));
+const num = (k, d, a, b) => { const v = parseFloat(params.get(k)); return isFinite(v) ? Math.min(b, Math.max(a, v)) : d; };
+const EVENTS_MODE = params.get('events') || 'normal', FORCE = params.get('event'), DEBUG = params.has('debug');
+const BRIGHT = num('bright', 1, 0.1, 2), TIME_SCALE = num('speed', 1, 0.05, 30), FPS = 30;
+const OWN = (params.get('messages') || '').split('|').map(s => s.trim()).filter(Boolean), ONLY = params.has('only') && OWN.length > 0;
+const TAU = Math.PI * 2, { sin, cos, abs, floor, round, ceil, min, max, hypot, atan2, sqrt } = Math;
+const rand = (a, b) => a + Math.random() * (b - a);
+const randi = (a, b) => floor(rand(a, b + 1));
+const pick = arr => arr[floor(Math.random() * arr.length)];
+const chance = p => Math.random() < p;
+const clamp = (v, a = 0, b = 1) => (v < a ? a : v > b ? b : v);
+const lerp = (a, b, k) => a + (b - a) * k;
+const smooth = (a, b, v) => { const t = clamp((v - a) / (b - a)); return t * t * (3 - 2 * t); };
+const inout = (t, T, a = 0.6, b = a) => smooth(0, a, t) * (1 - smooth(T - b, T, t));      // fades in, stays, fades out
+const back = k => { k = clamp(k); return 1 + 2.7 * (k - 1) ** 3 + 1.7 * (k - 1) ** 2; };   // overshoots a little
+const shuffle = a => { for (let i = a.length - 1; i > 0; i--) { const j = randi(0, i); [a[i], a[j]] = [a[j], a[i]]; } return a; };
+const hash = n => { const s = sin(n * 127.1) * 43758.5453; return s - floor(s); };
+const wob = (x, s = 0) => sin(x + s) * 0.5 + sin(x * 2.3 + s * 1.7) * 0.3 + sin(x * 4.1 + s * 3.1) * 0.2;
+function weighted(obj) {
+  const e = Object.entries(obj); let r = Math.random() * e.reduce((a, [, w]) => a + w, 0);
+  for (const [k, w] of e) if ((r -= w) < 0) return k;
+  return e[0][0];
+}
+const bag = list => { let b = []; return () => { if (!b.length) b = shuffle([...list]); return b.pop(); }; };   // everything once before anything twice
+const hsl = (h, s = 1, l = 0.55) => { const f = n => { const k = (n + (((h % 1) + 1) % 1) * 12) % 12; return l - s * min(l, 1 - l) * max(-1, min(k - 3, 9 - k, 1)); }; return [f(0), f(8), f(4)]; };
+const mix = (a, b, k) => a.map((v, i) => v + (b[i] - v) * k);
+const hex = (v, d) => { const m = /^#?([0-9a-f]{6})$/i.exec(v || ''); return m ? [0, 2, 4].map(i => parseInt(m[1].substr(i, 2), 16) / 255) : d; };
+const ownBag = bag(OWN);
+const message = builtin => ONLY || (OWN.length && chance(0.45)) ? ownBag() : builtin();   // one of yours, or one of ours
+const clock = () => { const d = new Date(); return { h: d.getHours(), m: d.getMinutes(), s: d.getSeconds(), text: d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }).toUpperCase().replace(/\s+/g, ' ') }; };
+
+// ---------------------------------------------------------------- events
+// An event is a generator; every frame it receives dt. over(3, fn) runs fn(k 0..1, seconds, dt) for 3 seconds.
+const world = { t: 0 };
+function* over(T, fn) { let t = 0; while (t < T) { const dt = yield; t += dt; fn(min(1, t / T), t, dt); } }
+function* wait(T) { let t = 0; while (t < T) t += yield; }
+const director = { cur: null, name: '', cool: FORCE ? 1.5 : EVENTS_MODE === 'calm' ? 25 : 7, last: [], idx: 0, common: {}, rare: {}, run: {}, calm() {}, fits: () => true };
+const GAP = { calm: [70, 160], busy: [4, 10] }[EVENTS_MODE] || [14, 32];
+function direct(dt) {
+  const D = director;
+  if (D.cur) {
+    let r; try { r = D.cur.next(dt); } catch (e) { console.error('event ' + D.name, e); r = { done: true }; }
+    if (r.done) { D.cur = null; D.name = ''; D.cool = FORCE ? 1.5 : rand(...GAP); D.calm(); }
+  } else if ((FORCE || EVENTS_MODE !== 'off') && (D.cool -= dt) <= 0) {
+    const all = Object.keys(D.run); let name, tries = 0;
+    if (FORCE) name = FORCE === 'all' ? all[D.idx++ % all.length] : FORCE;
+    else do name = weighted(chance(0.14) ? D.rare : D.common); while (tries++ < 200 && (D.last.includes(name) || !D.fits(name)));
+    if (!D.run[name]) { D.cool = 1e9; return; }
+    D.last.push(name); if (D.last.length > all.length * 0.5) D.last.shift();
+    D.name = name; D.cur = D.run[name]();
+    try { D.cur.next(0); } catch (e) { console.error('event ' + name, e); D.cur = null; D.calm(); }
+  }
+}
+
+// ---------------------------------------------------------------- mouse
+// The Backgrounds app calls wallpaperMouse('move' | 'down' | 'leave', x, y), x and y from 0 to 1, while its
+// "React to the mouse" switch is on. In a browser, #mouse follows the real pointer instead.
+const mouse = { on: false, fx: 0, fy: 0, x: 0, y: 0, still: 0, near: 0 };       // near: 0..1, eases in while the pointer is around
+window.wallpaperMouse = (type, fx, fy) => {
+  if (type === 'leave') { mouse.on = false; return; }
+  if (!mouse.on || type === 'move') mouse.still = 0;
+  Object.assign(mouse, { on: true, fx, fy, x: fx * W, y: fy * H });
+  if (type === 'down') mouseDown(mouse.x, mouse.y);
+};
+if (params.has('mouse')) {
+  for (const t of ['pointermove', 'pointerdown']) addEventListener(t, e => wallpaperMouse(t === 'pointerdown' ? 'down' : 'move', e.clientX / innerWidth, e.clientY / innerHeight));
+  document.addEventListener('pointerleave', () => wallpaperMouse('leave', 0, 0));
+}
+function mouseEase(dt) { mouse.still += dt; mouse.near += ((mouse.on && mouse.still < 5 ? 1 : 0) - mouse.near) * (1 - Math.exp(-dt * 4)); if (!mouse.on && mouse.near < 0.01) mouse.near = 0; }
+
+// ---------------------------------------------------------------- frame loop: 30 a second, simulated in small steps
+let dbg = null, lastFrame = 0;
+if (DEBUG) { dbg = document.createElement('div'); dbg.id = 'dbg'; document.body.append(dbg); }
+function frame(now) {
+  requestAnimationFrame(frame);
+  if (now - lastFrame < 1000 / FPS - 2) return;
+  let dt = min(0.1, (now - lastFrame) / 1000) * TIME_SCALE; lastFrame = now; const all = dt;
+  while (dt > 0) { update(min(dt, 0.05)); dt -= 0.05; }
+  render(all);
+  if (dbg) dbg.textContent = director.name || '-';
+}
+function start() { resize(); addEventListener('resize', resize); requestAnimationFrame(frame); }
+
+// ---------------------------------------------------------------- creatures as line drawings
+// Each returns paths (closed ones have .closed) for a phase p (0..1 is one step), facing right, feet at y = 0, about 1 high.
+const shut = p => { p.closed = true; return p; };
+function leg(hx, hy, fx, fy, a, b, bend) {                     // two bones from hip to foot
+  let d = min(hypot(fx - hx, fy - hy), (a + b) * 0.999), t = atan2(fy - hy, fx - hx), k = Math.acos(clamp((a * a + d * d - b * b) / (2 * a * d || 1), -1, 1)) * bend;
+  return [hx, hy, hx + cos(t + k) * a, hy + sin(t + k) * a, hx + cos(t) * d, hy + sin(t) * d];
+}
+const KINDS = {   // body length, depth, leg length, neck length + angle, head, tail, ears ...
+  horse: { L: 0.95, B: 0.3, G: 0.55, N: 0.48, A: -0.95, D: 0.3, tail: 'hair', ear: 0.09, mane: 1 }, unicorn: { L: 0.95, B: 0.3, G: 0.55, N: 0.48, A: -0.95, D: 0.3, tail: 'hair', ear: 0.08, mane: 1, horn: 1 },
+  deer: { L: 0.72, B: 0.24, G: 0.52, N: 0.4, A: -1.1, D: 0.22, tail: 'stub', ear: 0.1, antlers: 1 }, giraffe: { L: 0.62, B: 0.27, G: 0.6, N: 0.95, A: -1.2, D: 0.22, tail: 'tuft', ear: 0.07, knobs: 1, spots: 1 },
+  elephant: { L: 0.95, B: 0.55, G: 0.42, N: 0.12, A: -0.5, D: 0.36, tail: 'tuft', trunk: 1, stout: 1 }, bear: { L: 0.9, B: 0.42, G: 0.36, N: 0.2, A: -0.35, D: 0.3, tail: 'stub', ear: 0.06, stout: 1, round: 1 },
+  cat: { L: 0.62, B: 0.2, G: 0.28, N: 0.13, A: -0.75, D: 0.2, tail: 'up', ear: 0.1, puff: 1 }, dog: { L: 0.66, B: 0.23, G: 0.36, N: 0.2, A: -0.8, D: 0.27, tail: 'wag', ear: -0.14 },
+  fox: { L: 0.66, B: 0.2, G: 0.3, N: 0.16, A: -0.6, D: 0.28, tail: 'brush', ear: 0.12 }, lion: { L: 0.85, B: 0.29, G: 0.38, N: 0.16, A: -0.75, D: 0.26, tail: 'tuft', ruff: 1 },
+  sheep: { L: 0.62, B: 0.36, G: 0.24, N: 0.1, A: -0.3, D: 0.22, tail: 'stub', ear: -0.09, wool: 1 }, bull: { L: 0.95, B: 0.42, G: 0.38, N: 0.18, A: -0.35, D: 0.3, tail: 'tuft', horns: 1, stout: 1 },
+};
+function beast(kind, p, run = 0, still = 0) {
+  const o = KINDS[kind], out = [], mv = 1 - still, bob = sin(p * TAU * 2) * 0.018 * mv - (run ? abs(sin(p * TAU)) * 0.1 * run : 0), y0 = -o.G + bob, L = o.L, B = o.B, tilt = run ? sin(p * TAU) * 0.07 * run : 0;
+  const hy = y0 + tilt * 0.5, sy = y0 - tilt * 0.5, an = o.A + (run ? 0.25 : 0) + sin(p * TAU * 2) * 0.04 * mv, nx = L * 0.92 + cos(an) * o.N, ny = sy - B * 0.72 + sin(an) * o.N, D = o.D, ha = o.trunk ? 0.5 : an < -0.8 ? 0.42 : 0.3, hx = nx + cos(ha) * D, hy2 = ny + sin(ha) * D;
+  const px = -sin(ha), py = cos(ha), hw = D * (o.round || o.trunk ? 0.42 : 0.3);
+  let body = [0, hy - B * 0.25, 0.03, hy - B * 0.85, 0.16 * L, hy - B, L * 0.5, (hy + sy) / 2 - B * (kind === 'elephant' ? 1.08 : 0.92), L * 0.82, sy - B * 0.95, nx - 0.02, ny - 0.03, nx + cos(ha) * D * 0.4, ny + sin(ha) * D * 0.35 - 0.01, hx - px * hw * 0.35, hy2 - py * hw * 0.35, hx + px * hw * 0.7, hy2 + py * hw * 0.7, nx + cos(ha) * D * 0.35 + px * hw * 1.25, ny + sin(ha) * D * 0.35 + py * hw * 1.25, L * 1.01, sy - B * 0.35, L * 0.9, sy + B * 0.08, L * 0.5, (hy + sy) / 2 + B * (o.stout ? 0.12 : 0), L * 0.18, hy - B * 0.02];
+  if (o.puff) { const cx = L * 1.02, cy = (hy + sy) / 2 - B * 1.12 + sin(p * TAU * 2) * 0.012 * mv, r = 0.135, e = (s, u) => [cx + s * r * 0.98, cy - r * 0.18, cx + s * r * 0.92, cy - r * 1.55, cx + s * r * 0.28, cy - r * 0.98]; out.push(shut(soften([0, hy - B * 0.25, 0.02, hy - B * 0.85, 0.14 * L, hy - B, L * 0.5, (hy + sy) / 2 - B * 0.88, L * 0.84, sy - B * 0.98, L * 1.06, sy - B * 0.7, L * 0.98, sy - B * 0.1, L * 0.86, sy + B * 0.06, L * 0.5, (hy + sy) / 2, L * 0.18, hy - B * 0.02], 2, true)), shut(circle(cx, cy, r, 22, 0, TAU, r * 0.88)), e(-1), e(1), [cx - 0.02, cy + 0.03, cx + 0.02, cy + 0.03, cx, cy + 0.05, cx - 0.02, cy + 0.03], circle(cx - r * 0.42, cy - 0.01, 0.012, 8), circle(cx + r * 0.42, cy - 0.01, 0.012, 8)); for (const s of [-1, 1]) for (const v of [-0.02, 0.03]) out.push([cx + s * r * 0.55, cy + 0.045, cx + s * r * 1.55, cy + 0.04 + v]); }
+  else if (o.wool) { const c = []; for (let i = 0; i < 44; i++) { const a = i / 44 * TAU, r = 1 + 0.07 * abs(sin(a * 5.5)); c.push(L * 0.46 + cos(a) * L * 0.56 * r, y0 - B * 0.45 + sin(a) * B * 0.66 * r); } out.push(shut(c), shut(soften([nx - 0.02, ny - 0.02, hx, hy2 - 0.05, hx + 0.02, hy2 + 0.05, nx + 0.03, ny + 0.16], 2, true))); } else out.push(shut(soften(body, 2, true)));
+  const foot = (hipx, hipy, ph, front) => { const c = (p + ph) % 1, sw = (run ? 0.34 : 0.17) * o.G / 0.5, lift = (run ? 0.2 : 0.1) * o.G / 0.5; const st = 0.55; const u = c < st ? c / st : (c - st) / (1 - st), fx = hipx + (c < st ? lerp(sw, -sw, u) : lerp(-sw, sw, u)) * mv + (front ? 0.02 : -0.01), fy = -(c < st ? 0 : sin(u * Math.PI) * lift) * mv + (run ? min(0, bob + 0.03) : 0); const g = leg(hipx, hipy, fx, fy, o.G * 0.56, o.G * 0.56, front ? -1 : 1); g.push(g[4] + 0.045, g[5]); return g; };
+  const q = run ? [0, 0.12, 0.5, 0.62] : [0, 0.5, 0.25, 0.75];
+  if (o.stout) for (const [x, ph, f] of [[0.12 * L, q[0], 0], [0.24 * L, q[1], 0], [0.76 * L, q[2], 1], [0.9 * L, q[3], 1]]) { const g = foot(x, (f ? sy : hy) + 0.02, ph, f), w = 0.055; out.push([g[0] - w, g[1], g[2] - w, g[3], g[4] - w, g[5], g[4] + w, g[5], g[2] + w, g[3], g[0] + w, g[1]]); }
+  else for (const [x, ph, f] of [[0.1 * L, q[0], 0], [0.17 * L, q[1], 0], [0.8 * L, q[2], 1], [0.88 * L, q[3], 1]]) out.push(foot(x, (f ? sy : hy) - B * 0.12, ph, f));
+  const sw = sin(p * TAU * (o.tail === 'wag' ? 3 : 1)), ty = hy - B * 0.75;
+  out.push(soften({ hair: [0.01, ty, -0.12, ty - 0.02 - run * 0.08, -0.2 - run * 0.14, ty + 0.16 - run * 0.14, -0.17 - run * 0.26, ty + 0.38 - run * 0.3 + sw * 0.04], stub: [0.01, ty, -0.05, ty - 0.05, -0.07, ty + 0.03], tuft: [0.01, ty, -0.09, ty + 0.1, -0.1 + sw * 0.06, ty + 0.32, -0.06 + sw * 0.1, ty + 0.37, -0.14 + sw * 0.1, ty + 0.38, -0.1 + sw * 0.06, ty + 0.32], up: [0.01, ty, -0.12, ty - 0.02, -0.14 + sw * 0.03, ty - 0.24, -0.05 + sw * 0.08, ty - 0.36], wag: [0.01, ty, -0.12 + sw * 0.02, ty - 0.12, -0.12 + sw * 0.07, ty - 0.27], brush: [0.01, ty, -0.16, ty + 0.0 + sw * 0.03, -0.42, ty - 0.1 + sw * 0.06, -0.5, ty - 0.02 + sw * 0.06, -0.34, ty + 0.1 + sw * 0.04, -0.08, ty + 0.1, 0.01, ty + 0.05] }[o.tail], 2));
+  const ex = nx + 0.01, ey = ny - 0.03;
+  if (o.puff) { out.eye = [L * 1.02 + 0.057, (hy + sy) / 2 - B * 1.12 - 0.01]; out.top = [L * 1.02, (hy + sy) / 2 - B * 1.12 - 0.135]; return out; }
+  if (o.ear > 0) for (const d of [0, 0.075]) out.push(o.round ? circle(ex + d, ey - 0.02, o.ear * 0.8, 10, Math.PI, TAU) : [ex + d - 0.03, ey + 0.02, ex + d - 0.02, ey - o.ear, ex + d + 0.035, ey + 0.01]); else if (o.ear < 0) out.push(soften([ex + 0.02, ey + 0.03, ex - 0.06, ey + 0.02, ex - 0.07, ey - o.ear + 0.02, ex + 0.01, ey - o.ear, ex + 0.05, ey + 0.05], 1));
+  if (o.mane) out.push(soften([L * 0.78, sy - B * 0.97, L * 0.86, sy - B * 1.05 - o.N * 0.2, nx - 0.13 - run * 0.05, ny + 0.12, nx - 0.09 - run * 0.05, ny - 0.04, nx + 0.03, ny - 0.03], 2));
+  if (o.horn) out.push([nx + 0.05, ny - 0.01, nx + 0.17, ny - 0.27, nx + 0.1, ny + 0.02]);
+  if (o.antlers) for (const d of [-0.02, 0.05]) out.push([ex + d, ey, ex + d - 0.06, ey - 0.17, ex + d + 0.02, ey - 0.32], [ex + d - 0.035, ey - 0.1, ex + d + 0.06, ey - 0.18], [ex + d - 0.05, ey - 0.18, ex + d - 0.14, ey - 0.28]);
+  if (o.knobs) out.push([ex, ey, ex - 0.02, ey - 0.09], [ex + 0.05, ey, ex + 0.04, ey - 0.09]);
+  if (o.spots) for (const [u, v] of [[0.25, 0.5], [0.5, 0.65], [0.72, 0.45], [0.45, 0.3]]) out.push(shut([L * u - 0.05, y0 - B * v, L * u, y0 - B * v - 0.05, L * u + 0.05, y0 - B * v + 0.01, L * u, y0 - B * v + 0.05]));
+  if (o.horns) out.push(soften([ex - 0.02, ey, ex + 0.02, ey - 0.12, ex + 0.14, ey - 0.14], 1), soften([ex + 0.06, ey + 0.02, ex + 0.12, ey - 0.08, ex + 0.24, ey - 0.08], 1));
+  if (o.ruff) { const c = []; for (let i = 0; i <= 22; i++) { const a = i / 22 * TAU, r = i % 2 ? 0.2 : 0.26; c.push(nx + 0.03 + cos(a) * r, ny + 0.05 + sin(a) * r); } out.push(shut(c)); }
+  if (o.trunk) out.push(soften([hx, hy2 - 0.05, hx + 0.12, hy2 + 0.12, hx + 0.09 + sw * 0.03, hy2 + 0.33, hx + 0.16 + sw * 0.06, hy2 + 0.44, hx + 0.24 + sw * 0.06, hy2 + 0.4], 2), soften([hx - 0.02, hy2 + 0.08, hx + 0.08, hy2 + 0.2, hx + 0.2, hy2 + 0.16], 1), shut(soften([nx - 0.02, ny - 0.02, nx - 0.2, ny - 0.02 + sw * 0.02, nx - 0.24, ny + 0.2, nx - 0.1, ny + 0.32, nx + 0.03, ny + 0.16], 2, true)));
+  const e = [nx + cos(ha) * D * 0.42 + px * hw * 0.3, ny + sin(ha) * D * 0.42 + py * hw * 0.3]; out.eye = e; out.nose = [hx, hy2]; out.top = [nx, ny]; return out;
+}
+function person(p, pose = 'walk') {                             // 1 high
+  const w = pose === 'walk' ? 1 : 0, r = pose === 'run' ? 1 : 0, m = w + r, s = sin(p * TAU), bob = -abs(cos(p * TAU)) * 0.02 * m, hy = -0.46 + bob + (pose === 'sit' ? 0.24 : 0), lean = r * 0.12 + w * 0.02, nx = lean, ny = hy - 0.3, out = [];
+  const step = ph => { const c = (p + ph) % 1, st = 0.55, u = c < st ? c / st : (c - st) / (1 - st), R = r ? 0.27 : 0.17; return c < st ? [lerp(R, -R, u), 0] : [lerp(-R, R, u), -sin(u * Math.PI) * (r ? 0.2 : 0.08)]; };
+  const L = ([x, y], b = -1) => { const g = leg(0, hy, x, y, 0.24, 0.24, b); g.push(g[4] + 0.06, g[5]); return g; };
+  if (m) out.push(L(step(0)), L(step(0.5))); else if (pose === 'sit') out.push([0, hy, 0.2, hy - 0.02, 0.22, 0, 0.28, 0], [0, hy, 0.17, hy + 0.01, 0.17, 0, 0.23, 0]); else if (pose === 'dance') out.push(L([0.1 + s * 0.06, min(0, s * 0.08)]), L([-0.1 + s * 0.06, min(0, -s * 0.08)], 1)); else out.push(L([0.07, 0]), L([-0.05, 0]));
+  out.push([0, hy, nx, ny]); const A = (x, y, b) => leg(nx, ny + 0.03, nx + x, ny + 0.03 + y, 0.16, 0.16, b);
+  if (m) out.push(A(s * (0.17 + r * 0.06), 0.24 - r * 0.08, 1), A(-s * (0.17 + r * 0.06), 0.24 - r * 0.08, 1)); else if (pose === 'wave') out.push(A(0.13 + s * 0.05, -0.24, -1), A(-0.06, 0.28, 1)); else if (pose === 'dance') out.push(A(0.2, -0.12 - s * 0.14, 1), A(-0.2, -0.12 + s * 0.14, -1)); else if (pose === 'point') out.push(A(0.29, -0.1, 1), A(-0.06, 0.28, 1)); else if (pose === 'hold') out.push(A(0.25, 0.06, -1), A(0.23, 0.1, -1)); else if (pose === 'cheer') out.push(A(0.12, -0.26 + s * 0.02, -1), A(-0.12, -0.26 - s * 0.02, 1)); else out.push(A(0.08, 0.27, 1), A(-0.06, 0.28, 1));
+  out.push(shut(circle(nx + lean * 0.3 + 0.01, ny - 0.115, 0.085, 14))); out.hand = out[3].slice(-2); out.head = [nx, ny - 0.2]; return out;
+}
+function bird(p, glide = 0) { const f = sin(p * TAU) * (1 - glide) + glide * 0.35, w = (z, d) => soften([0.02 + d, -0.02, -0.02 + d, -0.2 * f * z, -0.12 + d, -0.42 * f * z + 0.04, -0.3 + d, -0.5 * f * z + 0.12, -0.12 + d, -0.14 * f * z + 0.03, -0.14 + d, 0.02], 2);
+  return [shut(soften([0.36, -0.04, 0.24, -0.1, 0.1, -0.06, -0.12, -0.02, -0.34, -0.03, -0.3, 0.05, -0.08, 0.08, 0.12, 0.05, 0.24, 0], 2, true)), w(1, 0.08), w(0.92, 0.18), [0.34, -0.06, 0.43, -0.03, 0.34, -0.01]]; }
+function swan(p) { const o = bird(p); o[0] = shut(soften([-0.42, 0.0, -0.28, -0.08, 0.05, -0.08, 0.3, -0.07, 0.62, -0.1, 0.72, -0.12, 0.8, -0.08, 0.7, -0.05, 0.4, 0.0, 0.2, 0.07, -0.1, 0.1], 2, true)); o[3] = [0.79, -0.09, 0.87, -0.05, 0.77, -0.05]; return o; }
+function whale(p) { const s = sin(p * TAU) * 0.09, o = [shut(soften([0.98, -0.12, 0.9, -0.3, 0.6, -0.4, 0.2, -0.36, -0.3, -0.2 + s * 0.3, -0.72, -0.12 + s, -0.98, -0.3 + s * 1.8, -1.08, -0.28 + s * 1.8, -0.9, -0.08 + s * 1.3, -1.06, 0.1 + s * 1.8, -0.96, 0.12 + s * 1.8, -0.7, 0.0 + s, -0.2, 0.1 + s * 0.2, 0.4, 0.14, 0.82, 0.08, 0.96, 0], 2, true)), soften([0.98, -0.1, 0.7, -0.06, 0.55, -0.14], 1), soften([0.3, 0.06, 0.16, 0.26 + s, 0.04, 0.28 + s, 0.12, 0.08], 1)]; for (let i = 0; i < 4; i++) o.push(soften([0.84 - i * 0.02, 0.02 + i * 0.025, 0.5, 0.05 + i * 0.022, 0.24 + i * 0.05, 0.05 + i * 0.015], 1)); o.eye = [0.6, -0.17]; return o; }
+function fish(p) { const s = sin(p * TAU) * 0.1; const o = [shut(soften([0.5, 0, 0.3, -0.17, 0, -0.21, -0.3, -0.08 + s * 0.4, -0.55, -0.22 + s, -0.47, 0 + s, -0.55, 0.2 + s, -0.3, 0.08 + s * 0.4, 0, 0.2, 0.3, 0.16], 2, true)), soften([0.12, -0.2, -0.02, -0.32, -0.16, -0.17], 1), soften([0.22, -0.13, 0.15, 0, 0.22, 0.13], 1), soften([0.08, 0.03, -0.06, 0.1, -0.05, 0]) ]; o.eye = [0.35, -0.04]; return o; }
+function rabbit(p) { const j = max(0, sin(p * TAU)) * 0.3, s = cos(p * TAU) * (j > 0 ? 1 : 0), y = -j; const o = [shut(soften([-0.3, y - 0.1, -0.28, y - 0.32, -0.05, y - 0.42, 0.14, y - 0.36, 0.2, y - 0.46, 0.32, y - 0.5, 0.45, y - 0.4, 0.42, y - 0.31, 0.26, y - 0.27, 0.2, y - 0.1, -0.05, y - 0.05], 2, true)), soften([0.24, y - 0.48, 0.12 - s * 0.06, y - 0.7, 0.1 - s * 0.1, y - 0.86, 0.22 - s * 0.05, y - 0.72, 0.3, y - 0.5], 2), soften([0.3, y - 0.49, 0.26 - s * 0.05, y - 0.74, 0.29 - s * 0.08, y - 0.88, 0.36 - s * 0.03, y - 0.72, 0.36, y - 0.48], 2), soften([-0.2, y - 0.12, -0.24 - s * 0.1, y - 0.03 + max(0, s) * 0.08, -0.02 - s * 0.24, y + s * 0.07, 0.04 - s * 0.24, y], 1), [0.16, y - 0.14, 0.2 + s * 0.14, y - s * 0.04, 0.26 + s * 0.14, y - s * 0.04], shut(circle(-0.33, y - 0.18, 0.06, 10))]; o.eye = [0.34, y - 0.42]; return o; }
+function butterfly(p) { const k = 0.35 + 0.65 * abs(sin(p * TAU / 2)), o = [[0, -0.2, 0, 0.18], soften([0, -0.2, 0.05, -0.32, 0.12, -0.36], 1), soften([0, -0.2, -0.05, -0.32, -0.12, -0.36], 1)]; for (const s of [-1, 1]) o.push(shut(soften([0, -0.1, 0.18 * s * k, -0.42, 0.42 * s * k, -0.4, 0.4 * s * k, -0.12, 0.1 * s * k, 0.02], 2, true)), shut(soften([0, 0.02, 0.22 * s * k, 0.02, 0.32 * s * k, 0.22, 0.16 * s * k, 0.36, 0.02 * s * k, 0.12], 2, true))); return o; }
+function ufo(p) { const o = [shut(circle(0, 0, 0.5, 32, 0, TAU, 0.13)), circle(0, -0.06, 0.24, 16, Math.PI, TAU, 0.24), circle(0, 0.03, 0.34, 20, 0.2, Math.PI - 0.2, 0.13)]; o.lamps = [0, 1, 2, 3, 4].map(i => { const a = 0.35 + i * 0.61; return [cos(a) * 0.42, sin(a) * 0.09 + 0.01]; }); return o; }
+function rocket() { return [shut(soften([0, -0.6, 0.14, -0.38, 0.16, -0.05, 0.12, 0.2, -0.12, 0.2, -0.16, -0.05, -0.14, -0.38], 2, true)), shut(circle(0, -0.22, 0.065, 12)), [0.14, 0.02, 0.28, 0.2, 0.27, 0.34, 0.11, 0.2], [-0.14, 0.02, -0.28, 0.2, -0.27, 0.34, -0.11, 0.2], [-0.13, -0.38, 0.13, -0.38]]; }
+const FIG = { person, bird, swan, whale, fish, rabbit, butterfly, ufo, rocket }; for (const k in KINDS) FIG[k] = (p, run, still) => beast(k, p, run, still);
+function sketch(paths, w, c, a = 1, g = 12) { for (const p of paths) path(p, w, c, a, g, p.closed); if (paths.eye) dot(paths.eye[0], paths.eye[1], w * 0.8, c, a, g); }      // use inside at(): widths stay in units
+
+const canvas = document.getElementById('c'), gl = canvas.getContext('webgl2', { antialias: false, alpha: false, powerPreference: 'low-power' }); if (!gl) console.warn('WebGL 2 is not available');
+let W = 1, H = 1, GX = 150, GY = 95, PS = 10, WW = 150, U1 = 1;          // GX, GY: number of pins; PS: spacing in pixels; U1: spacing in units
+const METALS = { steel: [0.72, 0.76, 0.82], brass: [0.95, 0.72, 0.36], copper: [0.95, 0.5, 0.33], black: [0.3, 0.31, 0.35], white: [0.98, 0.97, 0.94] }, METAL = METALS[params.get('metal')] || METALS.steel;
+const LIGHTS = { dusk: [[1, 0.72, 0.42], [0.2, 0.42, 1]], white: [[1, 0.98, 0.94], [0.36, 0.4, 0.48]], neon: [[1, 0.25, 0.62], [0.1, 0.8, 1]], aurora: [[0.3, 1, 0.55], [0.55, 0.25, 1]], fire: [[1, 0.5, 0.14], [0.8, 0.08, 0.06]] }, LIGHT = params.get('light') || 'dusk';
+const PINS = round(num('pins', 95, 24, 200)), WAVES = num('waves', 1, 0, 3), PACE = num('pace', 1, 0.05, 6);
+const circle = (x, y, r, n = 0, a0 = 0, a1 = TAU, ry = r) => { n = n || 24; const p = []; for (let i = 0; i <= n; i++) { const a = a0 + (a1 - a0) * i / n; p.push(x + cos(a) * r, y + sin(a) * ry); } return p; };
+function soften(p, n = 2, closed = false) { for (let k = 0; k < n; k++) { const o = closed ? [] : [p[0], p[1]], m = p.length / 2; for (let i = 0; i < (closed ? m : m - 1); i++) { const a = i * 2, b = ((i + 1) % m) * 2; o.push(p[a] * 0.75 + p[b] * 0.25, p[a + 1] * 0.75 + p[b + 1] * 0.25, p[a] * 0.25 + p[b] * 0.75, p[a + 1] * 0.25 + p[b + 1] * 0.75); } if (!closed) o.push(p[p.length - 2], p[p.length - 1]); if (p.closed) o.closed = p.closed; p = o; } return p; }
+
+// ---------------------------------------------------------------- heights
+let Z = new Float32Array(1), now = Z, vel = Z, mask = Z, maskB = Z, MX = 1, stampC = document.createElement('canvas'), sg = null; const wall = { quiet: 0, quietTo: 0, stiff: 12, shake: 0 }; let rings = [];
+const px = (i, j) => (i + (j & 1) * 0.5) * U1, py = j => (j + 0.5) * U1 * 0.866;
+function waves(t) {                // slow swells, less of them while something is happening
+  const q = WAVES * (1 - 0.86 * wall.quiet), T = t * PACE, a = new Float32Array(GX * 2 + 2), b = new Float32Array(GX * 2 + 2); for (let i = 0; i < a.length; i++) { const x = i * 0.5 * U1; a[i] = sin(x * 0.07 + T * 0.36) + 0.5 * sin(x * 0.15 - T * 0.5); }
+  for (let j = 0; j < GY; j++) { const y = py(j), c = sin(y * 0.085 - T * 0.29) + 0.4 * sin(y * 0.15 + T * 0.43), d = y * 0.05 + T * 0.22, r = j * GX; for (let i = 0; i < GX; i++) { const k = i * 2 + (j & 1), x = k * 0.5 * U1, v = a[k] * c * 0.5 + 0.55 * sin(x * 0.045 + d); Z[r + i] = max(0.02, 0.2 + q * 0.27 * (v + 0.45)); } }
+}
+const area = (x0, y0, x1, y1, fn) => { const j0 = max(0, floor(y0 / U1 / 0.866 - 1)), j1 = min(GY - 1, ceil(y1 / U1 / 0.866)), i0 = max(0, floor(x0 / U1 - 1)), i1 = min(GX - 1, ceil(x1 / U1)); for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) fn(px(i, j), py(j), j * GX + i); };
+// A round bump, h high. Negative h: a dent.
+const bump = (x, y, r, h, ry = r) => area(x - r, y - ry, x + r, y + ry, (u, v, k) => { const d = ((u - x) / r) ** 2 + ((v - y) / ry) ** 2; if (d < 1) { const q = h * sqrt(1 - d); Z[k] = h > 0 ? max(Z[k], q) : max(0, Z[k] + q); } });
+// A limb: a line with round sides, r0 thick at one end and r1 at the other.
+const cap = (x0, y0, x1, y1, r0, r1, h, h1 = h) => { const m = max(r0, r1), dx = x1 - x0, dy = y1 - y0, l = dx * dx + dy * dy || 1e-6; area(min(x0, x1) - m, min(y0, y1) - m, max(x0, x1) + m, max(y0, y1) + m, (u, v, k) => { const t = clamp(((u - x0) * dx + (v - y0) * dy) / l), r = lerp(r0, r1, t), d = hypot(u - x0 - dx * t, v - y0 - dy * t) / r; if (d < 1) Z[k] = max(Z[k], lerp(h, h1, t) * sqrt(1 - d * d)); }); };
+const groove = (x0, y0, x1, y1, r, h) => { const dx = x1 - x0, dy = y1 - y0, l = dx * dx + dy * dy || 1e-6; area(min(x0, x1) - r, min(y0, y1) - r, max(x0, x1) + r, max(y0, y1) + r, (u, v, k) => { const t = clamp(((u - x0) * dx + (v - y0) * dy) / l), d = hypot(u - x0 - dx * t, v - y0 - dy * t) / r; if (d < 1) Z[k] = max(0, Z[k] - h * (1 - d * d)); }); };
+const ring = (x, y, r, w, h) => area(x - r - w, y - r - w, x + r + w, y + r + w, (u, v, k) => { const d = abs(hypot(u - x, v - y) - r) / w; if (d < 1) Z[k] += h * (1 - d * d); });
+const each = fn => { for (let j = 0; j < GY; j++) for (let i = 0; i < GX; i++) { const k = j * GX + i; Z[k] = fn(px(i, j), py(j), Z[k], k); } };
+const wave = (x, y, h = 0.5, v = 34) => rings.push({ x, y, h, v, t: 0 });
+// Anything a canvas can draw, pressed through: fn(g) draws in white, soft rounds the edges.
+function stamp(fn, h, soft = 1) {
+  const s = GY / (GY * U1 * 0.866); sg.setTransform(1, 0, 0, 1, 0, 0); sg.fillStyle = '#000'; sg.fillRect(0, 0, MX, GY); sg.setTransform(2 / U1, 0, 0, s, 0, 0); sg.fillStyle = sg.strokeStyle = '#fff'; sg.lineCap = sg.lineJoin = 'round'; fn(sg); const d = sg.getImageData(0, 0, MX, GY).data; for (let i = 0; i < mask.length; i++) mask[i] = d[i * 4] / 255;
+  for (let n = 0; n < soft; n++) { for (let j = 0; j < GY; j++) for (let i = 0; i < MX; i++) { const r = j * MX; let v = 0; for (let k = -2; k <= 2; k++) v += mask[r + min(MX - 1, max(0, i + k))]; maskB[r + i] = v / 5; } for (let i = 0; i < MX; i++) for (let j = 0; j < GY; j++) mask[j * MX + i] = (maskB[max(0, j - 1) * MX + i] + maskB[j * MX + i] * 1.2 + maskB[min(GY - 1, j + 1) * MX + i]) / 3.2; }
+  for (let j = 0; j < GY; j++) for (let i = 0; i < GX; i++) { const v = mask[j * MX + i * 2 + (j & 1)]; if (v > 0.02) { const k = j * GX + i; Z[k] = lerp(Z[k], max(Z[k], h), min(1, v * (soft ? 1.15 : 1))); } }
+}
+const poly = (g, p) => { g.beginPath(); g.moveTo(p[0], p[1]); for (let i = 2; i < p.length; i += 2) g.lineTo(p[i], p[i + 1]); };
+// One of the line creatures as a solid body.
+const solid = (g, f, x, y, sx, sy, w = 0.09) => { g.save(); g.translate(x, y); g.scale(sx, sy); g.lineWidth = w; for (const p of f) { poly(g, p); if (p.closed) { g.closePath(); g.fill(); } g.stroke(); } g.restore(); };
+const FONT = '900 100px "Arial Black", "Helvetica Neue", Arial, "Liberation Sans", sans-serif';
+function setText(rows) { sg.font = FONT; const w = max(1, ...rows.map(r => sg.measureText(r).width)) / 100, size = min(46, (WW * 0.86) / w, 82 / (rows.length * 0.98)); return { rows, size }; }
+function drawText(g, { rows, size }, x = WW / 2, y = 50, k = 1) { g.save(); g.translate(x, y); g.scale(size / 100 * k, size / 100 * k); g.font = FONT; g.textAlign = 'center'; g.textBaseline = 'alphabetic'; rows.forEach((r, i) => g.fillText(r, 0, (i - (rows.length - 1) / 2) * 98 + 36)); g.restore(); }
+function wrapFit(s) { const w = String(s).toUpperCase().split(/\s+/).filter(Boolean); let best = null; for (let n = 1; n <= min(4, w.length); n++) { const total = w.join(' ').length, rows = ['']; for (const q of w) { const l = rows[rows.length - 1]; if (l && (l + ' ' + q).length > total / n + 3 && rows.length < n) rows.push(q); else rows[rows.length - 1] = l ? l + ' ' + q : q; } const t = setText(rows); if (!best || t.size > best.size * 1.08) best = t; } return best || setText(['?']); }
+const NOTES = bag(['HELLO', 'WHO IS THERE', 'PUSH', 'KNOCK KNOCK', 'STILL HERE', 'BREATHE', 'TA DA', 'GOOD DAY', 'NICE FACE', 'OUCH', 'BOO', 'TICKLES', 'HI FROM BEHIND', 'ONE MOMENT', 'POINTY', 'STAY SHARP']);
+const msg = () => message(NOTES);
+
+// ---------------------------------------------------------------- hands and faces
+// A hand: the palm at (x, y), pointing up, s high. o: how far each finger is bent (0 straight, 1 folded).
+function hand(x, y, s, h, a = 0, dir = 1, o = [0, 0, 0, 0, 0], spread = 1) {
+  const c = cos(a), n = sin(a), P = (u, v) => [x + (u * dir * c - v * n) * s, y + (u * dir * n + v * c) * s], L = (u0, v0, u1, v1, r0, r1, h0, h1) => { const p = P(u0, v0), q = P(u1, v1); cap(p[0], p[1], q[0], q[1], r0 * s, r1 * s, h0, h1); }; L(-0.02, 0.24, 0.0, 1.2, 0.13, 0.17, h * 0.8, h * 0.62); L(-0.1, 0.02, -0.06, 0.2, 0.17, 0.15, h * 0.93, h * 0.85); L(0.1, 0.02, 0.06, 0.2, 0.17, 0.15, h * 0.93, h * 0.85); L(-0.16, -0.1, 0.17, -0.12, 0.085, 0.085, h, h);
+  const F = [[-0.19, -0.1, -0.16, 0.27, 0.05], [-0.075, -0.13, -0.045, 0.36, 0.057], [0.055, -0.13, 0.03, 0.39, 0.06], [0.175, -0.1, 0.12, 0.34, 0.057]]; F.forEach(([u, v, sp, l, r], i) => { const b = clamp(o[i + 1] || 0), e = l * (1 - b * 0.72), k = sp * spread; L(u, v, u + k * e * 1.3, v - e, r * 1.15, r, h, h * (1 - b * 0.15)); }); const b = clamp(o[0] || 0); L(0.19, 0.16, lerp(0.42, 0.24, b), lerp(-0.02, 0.0, b), 0.085, 0.062, h * 0.92, h * 0.96);
+}
+// A face: eyes 0 closed to 1 open, smile -1..1, mouth 0..1 open, (lx, ly) where it looks.
+function face(x, y, s, h, { eyes = 1, smile = 0.3, open = 0, lx = 0, ly = 0, brow = 0 } = {}) {
+  bump(x, y + 0.02 * s, 0.4 * s, h * 0.72, 0.54 * s); bump(x, y - 0.24 * s, 0.31 * s, h * 0.76, 0.24 * s); for (const d of [-1, 1]) { bump(x + d * 0.2 * s, y + 0.1 * s, 0.14 * s, h * 0.82, 0.13 * s); cap(x + d * 0.08 * s, y - (0.15 + brow * 0.03) * s, x + d * 0.25 * s, y - (0.17 + brow * 0.05) * s, 0.055 * s, 0.04 * s, h * 0.9); bump(x + d * 0.41 * s, y + 0.0 * s, 0.05 * s, h * 0.55, 0.11 * s); }
+  for (const d of [-1, 1]) { const ex = x + d * 0.165 * s, ey = y - 0.06 * s; area(ex - 0.12 * s, ey - 0.09 * s, ex + 0.12 * s, ey + 0.09 * s, (u, v, k) => { const q = ((u - ex) / (0.105 * s)) ** 2 + ((v - ey) / (0.075 * s)) ** 2; if (q < 1) Z[k] = lerp(Z[k], h * 0.42, 1 - q ** 3); }); if (eyes > 0.5) { bump(ex, ey, 0.088 * s, h * 0.72, 0.062 * s * eyes); bump(ex + lx * 0.035 * s, ey + ly * 0.02 * s, 0.036 * s, -h * 0.6); } else bump(ex, ey, 0.09 * s, h * 0.7, 0.05 * s); if (eyes <= 0.5) groove(ex - 0.07 * s, ey + 0.018 * s, ex + 0.07 * s, ey + 0.018 * s, max(0.022 * s, U1 * 0.8), h * 0.34); }
+  cap(x, y - 0.12 * s, x, y + 0.09 * s, 0.035 * s, 0.062 * s, h * 0.86, h); for (const d of [-1, 1]) bump(x + d * 0.05 * s, y + 0.1 * s, 0.04 * s, h * 0.9); const my = y + 0.265 * s, n = 9; for (let i = 0; i < n; i++) { const u0 = i / n * 2 - 1, u1 = (i + 1) / n * 2 - 1, f = u => my - (u * u - 0.4) * smile * 0.075 * s; for (const q of [-1, 1]) cap(x + u0 * 0.15 * s, f(u0) + q * (0.022 + open * 0.07) * s * (1 - u0 * u0 * 0.8), x + u1 * 0.15 * s, f(u1) + q * (0.022 + open * 0.07) * s * (1 - u1 * u1 * 0.8), 0.03 * s, 0.03 * s, h * 0.9); if (open > 0.1) groove(x + u0 * 0.12 * s, f(u0), x + u1 * 0.12 * s, f(u1), 0.075 * s * open + 0.01, h * 0.5); }
+}
+
+// ---------------------------------------------------------------- events
+const push = (t, T_, a = 1.6, b = a) => inout(t, T_, a, b);
+const speakAt = (s, x, y, size, h) => stamp(g => { g.save(); g.translate(x, y); g.scale(size / 100, size / 100); g.font = FONT; g.textAlign = 'center'; g.fillText(s, 0, 36); g.restore(); }, h, 0);
+function* words() { const t_ = wrapFit(msg()), st = pick(['press', 'sweep', 'wave', 'press']); yield* over(11, (k, t) => { const a = push(t, 11, 1.8); if (st === 'press') stamp(g => drawText(g, t_), 0.17 + 0.8 * a, 1); else { const keep = Float32Array.from(Z); stamp(g => drawText(g, t_), 0.97, 1); each((x, y, z, i) => { const e = st === 'sweep' ? smooth(0, 14, t * 40 - x) * smooth(0, 14, x - (t - 7) * 40) : a * (0.72 + 0.28 * sin(x * 0.12 - t * 2.4)); return lerp(keep[i], z, e); }); } }); }
+function* handprint() {            // a hand presses through, and has a look around
+  const d = pick([-1, 1]), s = 62; let x = WW * rand(0.35, 0.65), y = 56; const T_ = 13; yield* over(T_, (k, t) => { const a = push(t, T_, 1.6), w = smooth(4, 5, t) * (1 - smooth(9.4, 10.4, t)), r = sin((t - 4) * 4.4) * 0.3 * w; const f = i => t > 2.2 && t < 4 ? clamp(sin((t - 2.2) * 7 - i * 0.7)) * 0.4 : 0; hand(x + sin(t * 0.7) * 3, y, s, 0.17 + 0.8 * a, r, d, [f(0), f(1), f(2), f(3), f(4)], 0.8 + 0.5 * a); });
+}
+function* wake() {                 // somebody has been asleep back there
+  const T_ = 19, x = WW / 2, y = 49, s = min(86, WW * 1.02); yield* over(T_, (k, t) => { const a = push(t, T_, 3), o = t > 4.5 && t < 16 ? (t % 3.7 < 0.16 ? 0 : 1) : 0, l = mouse.on ? [clamp((mouse.fx - 0.5) * 2.5, -1, 1), clamp((mouse.fy - 0.5) * 2.5, -1, 1)] : [sin(t * 1.1), sin(t * 0.7) * 0.5], yawn = t > 12.6 && t < 15 ? sin((t - 12.6) / 2.4 * Math.PI) : 0; face(x, y + sin(t * 1.2) * 0.7, s, 0.17 + 0.8 * a, { eyes: yawn > 0.3 ? 0 : o, smile: t > 8 && t < 12.6 ? 1 : 0.15, open: yawn, lx: l[0], ly: l[1], brow: t > 4.5 && t < 6 ? 1 : 0 }); });
+}
+function* rain() { let n = 0; yield* over(14, (k, t, dt) => { n += dt * (1 + 7 * sin(k * Math.PI)); while (n > 1) { n--; wave(rand(0, WW), rand(0, 100), rand(0.22, 0.4), 22); } }); yield* wait(2); }
+function* ball() {                 // it is behind the wall, and it bounces
+  const r = 13, d = pick([-1, 1]); let x = d > 0 ? -r : WW + r, y = 25, vy = 0, t = 0; const vx = d * 27; while (x > -r * 2 && x < WW + r * 2) { const dt = yield; t += dt; vy += 95 * dt; y += vy * dt; x += vx * dt; if (y > 100 - r) { y = 100 - r; if (vy > 12) wave(x, 97, min(0.5, vy * 0.006), 40); vy = -abs(vy) * 0.86; } const q = 1 + clamp(-abs(y - (100 - r)) * 0.2 + 0.2, 0, 0.18); bump(x, y + (q - 1) * r, r * q, 0.98, r / q); for (let i = 0; i < 3; i++) { const a = x / r + i * 2.1; if (cos(a) > -0.2) bump(x + sin(a) * r * 0.55, y + cos(a * 1.3) * r * 0.5, 2.4, -0.28); } }
+}
+function* walk(kind) {             // an animal takes the long way round
+  kind = typeof kind === 'string' ? kind : pick(['cat', 'elephant', 'horse', 'giraffe', 'dog', 'bear', 'lion', 'deer', 'fox']); const s = { giraffe: 52, elephant: 74, cat: 72 }[kind] || 66, d = pick([-1, 1]), L = KINDS[kind].L * s, v = kind === 'elephant' ? 15 : 21, T_ = (WW + L * 1.6) / v; yield* over(T_, (k, t) => { const x = -L * 1.3 + t * v, p = t * v / s * 0.62 % 1, f = FIG[kind](p); stamp(g => solid(g, f, d > 0 ? x : WW - x, 93, s * d, s, 0.045), 0.94, 2); if (kind === 'elephant' && p < 0.05) wave(d > 0 ? x + L / 2 : WW - x - L / 2, 95, 0.12, 40); });
+}
+function* paws() {                 // only the footprints
+  const L = []; let x = -8, y = rand(35, 65), a = 0, t = 0, i = 0, n = 0; while (x < WW + 12 && t < 40) { a = wob(t * 0.8) * 0.7; x += cos(a) * 13; y = clamp(y + sin(a) * 13, 18, 84); const s = i++ % 2 ? 1 : -1; L.push([x - sin(a) * 7 * s, y + cos(a) * 7 * s, a, 0]); t += 0.4; } let tt = 0; const T_ = L.length * 0.42 + 5; yield* over(T_, (k, t, dt) => { L.forEach((p, j) => { const u = t - j * 0.42; if (u < 0) return; const h = smooth(0, 0.16, u) * (1 - smooth(3.2, 5, u)) * 0.95; if (h < 0.02) return; const c = cos(p[2]), s = sin(p[2]); bump(p[0], p[1], 4.8, 0.17 + h * 0.75); for (const q of [-1.5, -0.5, 0.5, 1.5]) { const f = 7.6 - abs(q) * 1.5; bump(p[0] + c * f - s * q * 3.6, p[1] + s * f + c * q * 3.6, 2.1, 0.17 + h * 0.7); } }); });
+}
+function* serpent() { const d = pick([-1, 1]), y0 = rand(35, 65), n = 40, T_ = (WW + 150) / 24; yield* over(T_, (k, t) => { const P = q => { const x = t * 24 - q * 2.9; return [d > 0 ? x : WW - x, y0 + sin(x * 0.085) * 17]; }; for (let i = n; i > 0; i--) { const a = P(i), b = P(i - 1), r = 5.2 * min(1, (n - i + 4) / 14) + 0.6; cap(a[0], a[1], b[0], b[1], r, r, i % 4 < 2 ? 0.86 : 0.72); } const [x, y] = P(-1.4), [x2, y2] = P(-2.4), c = atan2(y2 - y, x2 - x); bump(x, y, 7.4, 0.99, 6.6); for (const s of [-1, 1]) bump(x + cos(c + s * 0.9) * 4.4, y + sin(c + s * 0.9) * 4.4, 1.5, -0.55); if (t % 2 < 0.5) for (const s of [-1, 1]) { const tx = x + cos(c) * 13, ty = y + sin(c) * 13; cap(x + cos(c) * 6, y + sin(c) * 6, tx, ty, 0.9, 0.8, 0.7); cap(tx, ty, tx + cos(c + s * 0.6) * 4, ty + sin(c + s * 0.6) * 4, 0.8, 0.7, 0.7); } }); }
+function* swimmers() { const F = Array.from({ length: 5 }, (_, i) => ({ y: 16 + i * 17 + rand(-3, 3), x: rand(-60, -14), v: rand(15, 25), s: rand(24, 38), d: i % 2 ? 1 : -1, p: rand(0, 9) })); yield* over(15, (k, t) => stamp(g => { for (const f of F) { const x = f.x + f.v * t; solid(g, fish((t * 1.3 + f.p) % 1), f.d > 0 ? x : WW - x, f.y + sin(t + f.p) * 3, f.s * f.d, f.s, 0.06); } }, 0.88, 1)); }
+function* whalesong() { const d = pick([-1, 1]), s = min(72, WW * 0.42), T_ = 21; yield* over(T_, (k, t) => { const x = -s + k * (WW + s * 2), y = 52 + sin(t * 0.7) * 7; stamp(g => solid(g, whale(t * 0.3 % 1), d > 0 ? x : WW - x, y, s * d, s, 0.05), 0.95, 2); { const e = x + s * 0.82; bump(d > 0 ? e : WW - e, y + s * 0.02, 2.2, -0.6); } if (t % 5 < 0.034) wave(d > 0 ? x + s * 0.4 : WW - x - s * 0.4, y - s * 0.2, 0.25, 26); }); }
+function* bars() { const n = max(6, floor(WW / 11)); yield* over(14, (k, t) => { const a = push(t, 14, 1); for (let i = 0; i < n; i++) { const w = WW / n, h = 8 + 74 * clamp(0.5 + 0.55 * wob(t * 2.6 + i * 0.9, i * 2.3)); area(i * w + w * 0.14, 96 - h, (i + 1) * w - w * 0.14, 96, (x, y, q) => { if (x > i * w + w * 0.14 && x < (i + 1) * w - w * 0.14 && y > 96 - h) Z[q] = lerp(Z[q], 0.5 + 0.45 * (96 - y) / h * (h / 82) + 0.1, a); }); } }); }
+function* time() { yield* over(12, (k, t) => { const a = push(t, 12, 1.5), T_ = setText([clock().text]); stamp(g => drawText(g, T_, WW / 2, 46), 0.17 + 0.78 * a, 1); const s = clock().s / 60 * WW * 0.8; cap(WW * 0.1, 78, WW * 0.9, 78, 1.6, 1.6, 0.17 + 0.2 * a); if (s > 0) cap(WW * 0.1, 78, WW * 0.1 + s, 78, 1.9, 1.9, 0.17 + 0.75 * a); }); }
+function* bigben() { yield* over(14, (k, t) => { const a = 0.17 + 0.75 * push(t, 14, 1.6), x = WW / 2, n = clock(), H_ = (f, l, r) => { const q = f * TAU - Math.PI / 2; cap(x, 50, x + cos(q) * l, 50 + sin(q) * l, r, r * 0.7, a + 0.08); }; area(x - 46, 4, x + 46, 96, (u, v, i) => { const d = hypot(u - x, v - 50); if (d < 44) Z[i] = a * 0.36; if (d > 41 && d < 46) Z[i] = a; }); for (let i = 0; i < 12; i++) { const q = i / 12 * TAU; cap(x + cos(q) * 36, 50 + sin(q) * 36, x + cos(q) * (i % 3 ? 37 : 32), 50 + sin(q) * (i % 3 ? 37 : 32), 1.6, 1.6, a * 0.85); } H_((n.h % 12 + n.m / 60) / 12, 20, 3.2); H_((n.m + n.s / 60) / 60, 32, 2.5); H_(n.s / 60, 36, 1.2); bump(x, 50, 4, min(1, a + 0.1)); }); }
+function* stadium() { for (let r = 0; r < 3; r++) yield* over(3.4, k => { const c = -18 + k * (WW + 36), X = r % 2 ? WW - c : c; each((x, y, z) => { const d = abs(x - X) / 15; return d < 1 ? max(z, 0.2 + 0.78 * (0.5 + 0.5 * cos(d * Math.PI))) : z; }); }); }
+function* skyline() {              // a city, for a moment
+  const B = []; let x = 1; while (x < WW - 3) { const w = rand(6, 13); B.push([x, w, rand(22, 80), rand(0, 2.6), chance(0.4), rand(0.5, 0.95)]); x += w + 1.2; } yield* over(16, (k, t) => { for (const [x, w, h, d, top, z] of B) { const a = back(clamp((t - d) / 1.5)) * (1 - smooth(12.4 + d * 0.5, 14.4 + d * 0.5, t)), H_ = h * a; if (H_ < 1) continue; area(x, 98 - H_, x + w, 98, (u, v, i) => { if (u < x || u > x + w || v < 98 - H_) return; const cx = (u - x) / w * 4 % 1, cy = (98 - v) / 5 % 1, win = cx > 0.3 && cx < 0.75 && cy > 0.35 && cy < 0.8 && hash(floor((u - x) / w * 4) + floor((98 - v) / 5) * 7 + x * 3 + floor(t * 0.4 + x) * 0.7) > 0.5; Z[i] = win ? z * 0.45 : z; }); if (top) cap(x + w / 2, 98 - H_, x + w / 2, 90 - H_, 0.9, 0.7, z); } if (t > 4 && t < 12) { const u = ((t - 4) / 8) * (WW + 30) - 15; bump(u, 13, 5, 0.9, 2); cap(u - 5, 13, u - 8, 10, 1, 1, 0.9); cap(u, 13, u - 3, 17, 1.1, 0.8, 0.8); } });
+}
+function* gears() { const G_ = [[WW * 0.5 - 24, 52, 27, 14, 1, 0], [WW * 0.5 + 17.5, 38, 16.6, 8, -14 / 8, 0.12], [WW * 0.5 + 42, 62, 16.6, 8, 14 / 8, 0.3], [WW * 0.5 - 60, 28, 16.6, 8, -14 / 8, 0.2]]; yield* over(16, (k, t) => { const a = push(t, 16, 1.6), A = t * 0.5 + 0.25 * sin(t * 2); for (const [x, y, r, n, v, o] of G_) area(x - r - 5, y - r - 5, x + r + 5, y + r + 5, (u, w, i) => { const d = hypot(u - x, w - y), q = atan2(w - y, u - x) - A * v - o, e = r + 2.4 * clamp(sin(q * n) * 2.6, -1, 1); if (d > e || d < r * 0.2) return; const hole = d > r * 0.42 && d < r * 0.76 && cos(q * 5) > -0.35; if (!hole) Z[i] = lerp(Z[i], d < r * 0.36 ? 0.98 : 0.78, a); }); }); }
+function* mandala() { const n = pick([5, 6, 8]), m = pick([3, 4]); yield* over(17, (k, t) => { const a = push(t, 17, 2.4), X = WW / 2; each((x, y, z) => { const r = hypot(x - X, y - 50), q = atan2(y - 50, x - X), v = sin(r * 0.32 - t * 1.6 + sin(q * n + t * 0.5) * 1.6) * 0.5 + 0.5, w = 0.5 + 0.5 * cos(q * n * m / 3 - t * 0.7 + r * 0.05); return lerp(z, 0.08 + 0.86 * v * (0.35 + 0.65 * w), a * smooth(70, 44, r)); }); }); }
+function* heartbeat() { const H_ = []; for (let i = 0; i <= 40; i++) { const a = i / 40 * TAU; H_.push(sin(a) ** 3, -(13 * cos(a) - 5 * cos(2 * a) - 2 * cos(3 * a) - cos(4 * a)) / 16); } yield* over(13, (k, t, dt) => { const a = push(t, 13, 1.4), b = t * 1.15 % 1, q = 1 + 0.11 * Math.exp(-((b - 0.1) ** 2) * 180) + 0.07 * Math.exp(-((b - 0.34) ** 2) * 180); stamp(g => { g.save(); g.translate(WW / 2, 48); g.scale(33 * q, 33 * q); poly(g, H_); g.fill(); g.restore(); }, 0.17 + 0.78 * a * (0.86 + (q - 1) * 1.3), 3); if (b < dt * 1.15 && a > 0.5) wave(WW / 2, 48, 0.2, 48); }); }
+function* knock() {                // knock knock
+  const x = WW * 0.5, y = 45, K = [[1, 1], [1.45, 1], [2.6, 1], [3.05, 1], [3.5, 1]]; yield* over(5, (k, t, dt) => { for (const [a] of K) { const u = t - a; if (u > 0 && u < 0.34) { const h = 0.17 + 0.83 * sin(u / 0.34 * Math.PI); for (let i = 0; i < 4; i++) bump(x - 12 + i * 8, y + abs(i - 1.5) * 2, 5.4, h); if (u < dt) wave(x, y, 0.42, 44); } } }); for (const [s, T_] of [['WHO IS IT', 4], ['NOBODY', 4], ['OK', 3]]) { const q = setText([s]); q.size = min(q.size, 30); yield* over(T_, (k, t) => stamp(g => drawText(g, q), 0.17 + 0.78 * push(t, T_, 0.7), 1)); }
+}
+function* moles() {                // whack
+  const n = max(3, floor(WW / 34)), P = []; for (let j = 0; j < 2; j++) for (let i = 0; i < n; i++) P.push([(i + 0.5) * WW / n, 34 + j * 42]); let up = 0, at = 0, mx = WW / 2, my = 20, hit = 9, sc = 0, u = 0; yield* over(21, (k, t, dt) => { for (const [x, y] of P) { bump(x, y + 6, 12, -0.12, 6); ring(x, y + 6, 11, 1.6, 0.16); } u += dt; const [x, y] = P[at], T_ = 1.5 - 0.7 * k, e = smooth(0, 0.22, u) * (1 - smooth(T_ - 0.16, T_, u)); const squash = hit < 0.3 ? 0.4 : 1; bump(x, y - 2 * e, 9, 0.17 + 0.72 * e * squash, 11 * squash); if (e > 0.6 && squash === 1) { for (const d of [-1, 1]) bump(x + d * 3.2, y - 5, 1.4, -0.6); bump(x, y - 1, 2, 1); } mx += (x + 13 - mx) * min(1, dt * 5); my += (y - 14 - my) * min(1, dt * 5); hit += dt; const s = u > T_ * 0.62 ? smooth(T_ * 0.62, T_ * 0.72, u) : 0, r = -0.5 - s * 1.0; const hx = mx + cos(r) * 0 , hy = my + s * 9, c = cos(-2.3 + s * 0.9), sn = sin(-2.3 + s * 0.9); if (t > 0.6) { cap(hx + 8, hy + 14, hx + 8 + c * 20, hy + 14 + sn * 20, 1.5, 1.5, 0.8); const ax = hx + 8 + c * 21, ay = hy + 14 + sn * 21; cap(ax - sn * 6, ay + c * 6, ax + sn * 6, ay - c * 6, 4.4, 4.4, 0.98); } if (u > T_ * 0.72 && hit > 0.6 && t > 0.6) { hit = 0; wave(x, y, 0.3, 40); sc++; } if (u > T_) { u = 0; let q; do q = randi(0, P.length - 1); while (q === at); at = q; } }); const q = setText([sc + ' TO NIL', 'SORRY MOLES']); yield* over(4, (k, t) => stamp(g => drawText(g, q), 0.17 + 0.78 * push(t, 4, 0.8), 1));
+}
+function* doodle() {               // a finger draws from behind
+  const S_ = pick([() => { const p = circle(0, 0, 1, 40, -1.57, 4.71); return [p, circle(-0.36, -0.25, 0.1, 8), circle(0.36, -0.25, 0.1, 8), circle(0, 0.12, 0.52, 16, 0.35, 2.8)]; }, () => { const p = []; for (let i = 0; i <= 90; i++) { const a = i / 90 * TAU * 3.6; p.push(cos(a) * i / 90, sin(a) * i / 90); } return [p]; }, () => { const p = []; for (let i = 0; i <= 5; i++) { const a = -Math.PI / 2 + i * TAU * 2 / 5; p.push(cos(a), sin(a)); } return [p]; }, () => [[-0.8, 0.95, -0.8, -0.1, 0.8, -0.1, 0.8, 0.95, -0.8, 0.95], [-1.05, 0, 0, -0.95, 1.05, 0], [-0.2, 0.95, -0.2, 0.4, 0.2, 0.4, 0.2, 0.95], circle(0.62, -0.95, 0.12, 9)], () => [[-1, 0.5, -0.6, 0.0, 0.2, -0.1, 0.4, -0.7, 0.55, -0.35, 0.85, -0.35, 1.0, -0.7, 1.05, 0.1, 0.7, 0.25, 0.7, 0.8], [0.3, 0.8, 0.3, 0.45, -0.4, 0.5, -0.4, 0.8], [-0.75, 0.8, -0.95, 0.45, -1.3, 0.1]]])(), X = WW / 2, Y = 50, s = 33, seg = []; for (const p of S_) for (let i = 0; i + 3 < p.length; i += 2) seg.push([X + p[i] * s, Y + p[i + 1] * s, X + p[i + 2] * s, Y + p[i + 3] * s, hypot(p[i + 2] - p[i], p[i + 3] - p[i + 1]) * s]); const total = seg.reduce((a, q) => a + q[4], 0), T_ = clamp(total / 34, 5, 12);
+  yield* over(T_ + 5, (k, t) => { let l = clamp(t / T_) * total; const f = 1 - smooth(T_ + 3, T_ + 5, t); let tip = null; for (const q of seg) { if (l <= 0) break; const u = min(1, l / q[4]), x = lerp(q[0], q[2], u), y = lerp(q[1], q[3], u); cap(q[0], q[1], x, y, 2.6, 2.6, 0.17 + 0.6 * f); tip = [x, y]; l -= q[4]; } if (tip && t < T_) { bump(tip[0], tip[1], 5.4, 1); cap(tip[0], tip[1], tip[0] + 9, tip[1] + 26, 4.6, 6, 0.9, 0.3); } });
+}
+function* flowers() { const F = Array.from({ length: max(3, round(WW / 26)) }, (_, i) => [(i + 0.5) * WW / max(3, round(WW / 26)) + rand(-4, 4), (i % 2 ? 68 : 30) + rand(-9, 9), rand(13, 20), rand(0, 4), pick([5, 6, 7, 8]), rand(0, 6)]); yield* over(17, (k, t) => { for (const [x, y, r, d, n, o] of F) { const a = back(clamp((t - d) / 2.4)) * (1 - smooth(13.4, 16.4, t)); if (a <= 0.03) continue; const R = r * a, b = o + t * 0.12; for (let i = 0; i < n; i++) { const q = b + i / n * TAU; cap(x + cos(q) * R * 0.3, y + sin(q) * R * 0.3, x + cos(q) * R * 0.78, y + sin(q) * R * 0.78, R * 0.1, R * 1.5 / n + 0.4, 0.5, 0.86); } bump(x, y, R * 0.3, 0.99); } }); }
+function* planet() { const X = WW / 2, R = 37, C = Array.from({ length: 16 }, () => [rand(0, TAU), rand(-1.1, 1.1), rand(0.2, 0.55)]); yield* over(18, (k, t) => { const a = push(t, 18, 2.4), s = t * 0.5; area(X - R, 50 - R, X + R, 50 + R, (u, v, i) => { const x = (u - X) / R, y = (v - 50) / R, q = x * x + y * y; if (q > 1) return; const z = sqrt(1 - q), lo = atan2(x, z) + s, la = Math.asin(clamp(y, -1, 1)); let land = 0; for (const [m, n, r] of C) { let d = ((lo - m) % TAU + TAU + Math.PI) % TAU - Math.PI; if ((d * cos(la)) ** 2 + (la - n) ** 2 < r * r) { land = 1; break; } } Z[i] = lerp(Z[i], z * (land ? 0.98 : 0.74), a); }); const m = t * 0.8, mx = X + cos(m) * 60, my = 50 + sin(m) * 12; if (sin(m) > 0 || abs(mx - X) > R) bump(mx, my, 6.5, a * 0.9); }); }
+function* quake() { yield* over(5.5, (k, t, dt) => { wall.shake = sin(k * Math.PI); if (chance(0.12)) wave(rand(0, WW), rand(0, 100), 0.3, 60); }); wall.shake = 0; const q = setText(['WHO DID THAT']); q.size = min(q.size, 24); yield* over(3.6, (k, t) => stamp(g => drawText(g, q), 0.17 + 0.78 * push(t, 3.6, 0.7), 1)); }
+function* catnap() {               // a cat lies down on the other side
+  const T_ = 18, x = WW / 2, y = 60; yield* over(T_, (k, t) => { const a = 0.17 + 0.78 * push(t, T_, 2.6, 2), b = 1 + 0.035 * sin(t * 1.7), e = sin(t * 3.1) > 0.93 ? 3 : 0; bump(x + 6, y, 38 * b, a * 0.86, 25 * b); for (let i = 0; i < 12; i++) { const P = q => [x + 6 + cos(q) * 39, y + 2 + sin(q) * 25], A = P(i / 12 * 1.9), B = P((i + 1) / 12 * 1.9); cap(A[0], A[1], B[0], B[1], 4.8 - i * 0.08, 4.8 - i * 0.08, a * 0.98); } const hx = x - 24, hy = y + 6; bump(hx, hy, 17, a, 14.5); for (const d of [-1, 1]) { cap(hx + d * 10, hy - 9, hx + d * 13, hy - 19 - (d > 0 ? e : 0), 5, 1.2, a * 0.95); for (let i = 0; i < 4; i++) groove(hx + d * (4 + i * 1.7), hy - 1.4 + sin((i + 0.5) / 4 * Math.PI) * 1.6, hx + d * (5.7 + i * 1.7), hy - 1.4 + sin((i + 1.2) / 4 * Math.PI) * 1.6, 1.3, a * 0.4); for (const q of [0, 1]) cap(hx + d * 7, hy + 5 + q * 2, hx + d * 21, hy + 3 + q * 5, 0.8, 0.6, a * 0.75); } bump(hx, hy + 3.4, 2, 1); groove(hx - 3, hy + 7.4, hx, hy + 6, 1, a * 0.35); groove(hx, hy + 6, hx + 3, hy + 7.4, 1, a * 0.35); if (t > 4 && t < 15) for (let i = 0; i < 3; i++) { const u = (t * 0.33 + i / 3) % 1; speakAt('Z', hx - 14 - u * 20, hy - 22 - u * 22, 6 + u * 9, 0.17 + 0.7 * sin(u * Math.PI)); } });
+}
+function* dominoes() { const n = floor(WW / 8.5); yield* over(12, (k, t) => { for (let i = 0; i < n; i++) { const u = clamp((t - 1.6 - i * 0.17) / 0.4), x = 5 + i * 8.5, a = u * u * 1.18, a0 = smooth(0, 1.2, t - i * 0.02) * (1 - smooth(10.4, 11.8, t)), b = 76; cap(x, b, x + sin(a) * 38, b - cos(a) * 38, 2.4, 2.4, 0.17 + 0.75 * a0); } cap(0, 82, WW, 82, 2, 2, 0.6 * push(t, 12, 1)); }); }
+// rare
+function* dragon() {               // it is a long wall
+  const N = 44, d = pick([-1, 1]), T_ = 21, P = u => [WW * (0.5 + d * 0.62 * sin(u * 0.42 - 1.75)), 50 + 30 * sin(u * 1.1) + 5 * sin(u * 2.3)]; yield* over(T_, (k, t) => { const u = t * 0.6; for (let i = N; i > 0; i--) { const a = P(u - i * 0.045), b = P(u - (i - 1) * 0.045), f = i / N, r = 8 * (f < 0.1 ? 0.7 + f * 3 : 1.05 * (1 - f) + 0.1), q = atan2(b[1] - a[1], b[0] - a[0]); if (i === 12) for (const s of [1, 0.6]) { const w = sin(t * 4.2) * 0.5 + 0.5; cap(b[0], b[1] - 4, b[0] - cos(q) * 16 * s, b[1] - 8 - 26 * w * s, 3, 1.2, 0.7); cap(b[0] - cos(q) * 16 * s, b[1] - 8 - 26 * w * s, b[0] - cos(q) * 30 * s, b[1] - 6 - 8 * w, 1.2, 0.8, 0.6); } cap(a[0], a[1], b[0], b[1], r, r, i % 3 ? 0.84 : 0.7); if (i % 3 === 0 && f < 0.85) cap(b[0], b[1], b[0] + sin(q) * r * 1.5, b[1] - cos(q) * r * 1.5, 1.5, 0.6, 0.9, 0.7); } const [x, y] = P(u + 0.03), [x2, y2] = P(u + 0.06), q = atan2(y2 - y, x2 - x), c = cos(q), s = sin(q), f = c < 0 ? -1 : 1, A = (a, b) => [x + a * c - b * f * s, y + a * s + b * f * c], L = (a, b, e, g, r, r2, h) => { const m = A(a, b), n = A(e, g); cap(m[0], m[1], n[0], n[1], r, r2, h); }; const jaw = t % 4.5 > 3 ? 5 : 2; L(0, -1, 14, -3, 7.5, 3.6, 0.99); L(1, 3, 12, 2 + jaw, 4, 2.2, 0.85); L(-2, -6, -14, -14, 2, 0.9, 0.9); const e = A(5, -4); bump(e[0], e[1], 1.8, -0.7); if (jaw > 3) for (let i = 0; i < 12; i++) { const z = rand(0, 1), m = A(17 + z * 34, rand(-1, 1) * (2 + z * 9) + 1); bump(m[0], m[1], rand(1.5, 3.4), rand(0.4, 1)); } });
+}
+function* unicorn() { const s = 50, L = KINDS.unicorn.L * s, v = 40, d = pick([-1, 1]); for (let r = 0; r < 2; r++) { const e = r ? -d : d, T_ = (WW + L * 2.2) / v; yield* over(T_, (k, t, dt) => { const x = -L * 1.6 + t * v, p = t * 1.5 % 1; stamp(g => solid(g, FIG.unicorn(p, 1), e > 0 ? x : WW - x, 86 - abs(sin(p * TAU)) * 6, s * e, s, 0.045), 0.95, 2); if (p < dt * 1.5) wave(e > 0 ? x + L * 0.3 : WW - x - L * 0.3, 92, 0.22, 30); for (let i = 0; i < 7; i++) { const X = x - 8 - i * 7; const Y = 45 + sin(X * 0.12 + i) * 16; const z = sin(t * 5 + i * 2); if (z > 0) bump(e > 0 ? X : WW - X, Y, 1.2 + z * 1.8, 0.2 + 0.7 * z); } }); } }
+function* peek() {                 // two hands and a nose against the glass
+  const T_ = 20, X = WW / 2, f = min(1, WW / 128), w = 52 * f; yield* over(T_, (k, t) => { const a = 0.17 + 0.8 * push(t, T_, 2.2), h1 = 0.17 + 0.78 * push(t - 0.2, T_ - 1, 1.4), l = sin(t * 1.3); if (t > 0.6) for (const d of [-1, 1]) { const wv = d > 0 && t > 11 && t < 16 ? sin(t * 7) * 0.35 : 0; hand(X + d * w, 56, 40 * f, h1, wv - d * 0.08, -d, [], 1.25); } if (t > 2.2) face(X, 46, 74 * f, 0.17 + (a - 0.17) * smooth(2.2, 4.4, t), { eyes: t % 3.4 < 0.16 ? 0 : 1, smile: t > 7 ? 1 : 0.1, lx: l, ly: 0.2, open: t > 11 && t < 16 ? abs(sin(t * 6)) * 0.5 : 0, brow: 1 }); }); const q = setText(['HI']); q.size = min(q.size, 40); yield* over(3.4, (k, t) => stamp(g => drawText(g, q), 0.17 + 0.8 * push(t, 3.4, 0.7), 1));
+}
+function* crowd() {                // they were all back there the whole time
+  const P = []; for (let j = 0; j < 2; j++) { const s = 40 + j * 8, n = max(1, floor(WW / (s * 0.75))); for (let i = 0; i < n; i++) P.push([(i + (j ? 0.75 : 0.3)) * WW / n, 47 + j * 50, s, rand(0, 1), pick(['wave', 'cheer', 'dance', 'wave'])]); } yield* over(17, (k, t) => { for (let j = 0; j < 2; j++) { const a = push(t - j * 0.7, 16 - j, 1.6); if (a > 0.02) stamp(g => { for (const [x, y, s, o, m] of P) if (y === 47 + j * 50) solid(g, person((t * 0.9 + o) % 1, t > 3 ? m : 'stand'), x, y - (t > 3 ? abs(sin((t * 0.9 + o) * TAU)) * 2 : 0), o > 0.5 ? s : -s, s, 0.085); }, 0.17 + (0.6 + j * 0.18) * a, 0); } });
+}
+
+// ---------------------------------------------------------------- mouse
+function mouseDown() { wave(mouse.fx * WW, mouse.fy * 100, 0.3, 32); }
+
+// ---------------------------------------------------------------- director
+const COMMON = { words: 13, handprint: 9, wake: 8, rain: 6, ball: 6, walk: 9, paws: 6, serpent: 5, swimmers: 6, whalesong: 5, bars: 4, time: 4, bigben: 3, stadium: 4, skyline: 5, gears: 5, mandala: 5, heartbeat: 5, knock: 6, moles: 5, doodle: 6, flowers: 5, planet: 5, quake: 3, catnap: 6, dominoes: 4 };
+const RARE = { dragon: 3, unicorn: 3, peek: 3, crowd: 3 };
+Object.assign(director, { common: COMMON, rare: RARE, run: { words, handprint, wake, rain, ball, walk, paws, serpent, swimmers, whalesong, bars, time, bigben, stadium, skyline, gears, mandala, heartbeat, knock, moles, doodle, flowers, planet, quake, catnap, dominoes, dragon, unicorn, peek, crowd }, calm() { wall.shake = 0; } });
+
+// ---------------------------------------------------------------- drawing
+const VS = '#version 300 es\nvoid main() { vec2 p = vec2(gl_VertexID == 1 ? 3. : -1., gl_VertexID == 2 ? 3. : -1.); gl_Position = vec4(p, 0, 1); }';
+const FS = `#version 300 es
+precision highp float; precision highp int; out vec4 o; uniform highp sampler2D pins; uniform vec2 res; uniform ivec2 grid; uniform float s, t, bright; uniform vec3 metal, la, lb; uniform vec2 da, db;
+float z(ivec2 c) { return texelFetch(pins, clamp(c, ivec2(0), grid - 1), 0).r; }
+vec2 base(ivec2 c) { return vec2((float(c.x) + float(c.y & 1) * 0.5) * s, (float(c.y) + 0.5) * s * 0.866); }
+ivec2 near(vec2 p) { int j = int(floor(p.y / (s * 0.866))); return ivec2(int(floor(p.x / s - float(j & 1) * 0.5 + 0.5)), j); }
+float hs(vec2 p) { p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }
+void main() {
+  vec2 p = vec2(gl_FragCoord.x, res.y - gl_FragCoord.y), mid_ = res * 0.5; float LIFT = s * 1.15; int j0 = int(floor(p.y / (s * 0.866))); vec3 c = vec3(0.004); float best = -1.0, bh = 0.0; vec2 bd = vec2(0); ivec2 bc = ivec2(0); float shaft = 0.0, sr = 0.0;
+  for (int dj = -1; dj <= 3; dj++) { int j = j0 + dj; if (j < 0 || j >= grid.y) continue; float cx = p.x / s - float(j & 1) * 0.5; int i0 = int(floor(cx + 0.5)); for (int di = -1; di <= 1; di++) { ivec2 q = ivec2(i0 + di, j); if (q.x < 0 || q.x >= grid.x) continue; float h = z(q); vec2 b = base(q), hd = b + vec2((b.x - mid_.x) / res.y * 0.55, -1.0) * h * LIFT; float r = s * (0.43 + 0.055 * h); vec2 d = p - hd; float l = length(d); if (l < r) { float k = h * 1.6 + float(dj) * 0.25; if (k > best) { best = k; bh = h; bd = d / r; bc = q; } } else { vec2 v = hd - b; float u = clamp(dot(p - b, v) / max(dot(v, v), 1e-3), 0.0, 1.0), m = length(p - b - v * u); float w = s * 0.25; if (m < w && u < 1.0) { float g = sqrt(1.0 - m * m / (w * w)) * (0.25 + 0.75 * u) * h; if (g > shaft) shaft = g; } } } }
+  if (best >= 0.0) {
+    int e = bc.y & 1; float hl = z(bc + ivec2(-1, 0)), hr = z(bc + ivec2(1, 0)), ul = z(bc + ivec2(e - 1, -1)), ur = z(bc + ivec2(e, -1)), dl = z(bc + ivec2(e - 1, 1)), dr = z(bc + ivec2(e, 1)); vec3 n = normalize(vec3((hl - hr) * 1.0 + (ul + dl - ur - dr) * 0.5, (ul + ur - dl - dr) * 0.9, 0.3)); float l2 = dot(bd, bd); vec3 m = normalize(vec3(bd * 0.75, sqrt(max(0.0, 1.0 - l2 * 0.72)))); vec3 N = normalize(n * 1.1 + m * 0.75);
+    float occ = clamp(1.0 - 1.5 * max(0.0, (hl + hr + ul + ur + dl + dr) / 6.0 - bh), 0.2, 1.0); float sh = 1.0; vec2 b0 = base(bc); for (int i = 1; i <= 5; i++) { float f = float(i) * 1.25; float q = z(near(b0 + da * f * s)); sh = min(sh, 1.0 - smoothstep(0.02, 0.2, q - bh - f * 0.085)); }
+    vec3 L1 = normalize(vec3(da, 0.55)), L2 = normalize(vec3(db, 0.45)); float d1 = max(dot(N, L1), 0.0), d2 = max(dot(N, L2), 0.0); vec3 V = vec3(0, 0, 1), h1 = normalize(L1 + V), h2 = normalize(L2 + V); float s1 = pow(max(dot(N, h1), 0.0), 34.0), s2 = pow(max(dot(N, h2), 0.0), 26.0); float rise = 0.56 + 0.7 * bh;
+    vec3 a = metal * (la * d1 * d1 * 0.95 * (0.2 + 0.8 * sh) + lb * d2 * d2 * 0.6) * rise * occ + metal * (la + lb) * 0.035; a += (la * s1 * sh * 0.85 + lb * s2 * 0.5) * (0.42 + 0.65 * bh) * occ * mix(vec3(1), metal, 0.4); float edge = smoothstep(1.0, 1.0 - 2.2 / (s * 0.45), sqrt(l2)); a *= 0.55 + 0.45 * smoothstep(1.0, 0.7, l2); c = mix(c + metal * lb * shaft * 0.1, a, edge);
+  } else c += metal * (la * 0.4 + lb) * shaft * 0.13;
+  vec2 q = p / res - 0.5; c *= 1.0 - 0.75 * dot(q, q); o = vec4(pow(max(c * bright, 0.0), vec3(0.86)) + (hs(p * 0.731) - 0.5) / 255.0, 1);
+}`;
+let prog = null, UL = {}, pinTex = null;
+function compile() { const s = (k, src) => { const x = gl.createShader(k); gl.shaderSource(x, src); gl.compileShader(x); if (!gl.getShaderParameter(x, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(x)); return x; }; prog = gl.createProgram(); gl.attachShader(prog, s(gl.VERTEX_SHADER, VS)); gl.attachShader(prog, s(gl.FRAGMENT_SHADER, FS)); gl.linkProgram(prog); gl.useProgram(prog); gl.bindVertexArray(gl.createVertexArray()); const n = gl.getProgramParameter(prog, gl.ACTIVE_UNIFORMS); for (let i = 0; i < n; i++) { const a = gl.getActiveUniform(prog, i).name; UL[a] = gl.getUniformLocation(prog, a); } pinTex = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, pinTex); for (const [a, b] of [[gl.TEXTURE_MIN_FILTER, gl.NEAREST], [gl.TEXTURE_MAG_FILTER, gl.NEAREST], [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE]]) gl.texParameteri(gl.TEXTURE_2D, a, b); }
+function resize() {
+  const dpr = window.devicePixelRatio || 1, w = max(1, round(innerWidth * dpr)), h = max(1, round(innerHeight * dpr)); if (canvas.width === w && canvas.height === h && now.length > 1) return; canvas.width = W = w; canvas.height = H = h; director.cur = null; director.name = ''; WW = 100 * w / h; const n = min(PINS, floor(h / 4)); U1 = 100 / (n * 0.866); PS = h / 100 * U1; GY = n + 3; GX = ceil(WW / U1) + 2; MX = GX * 2 + 2; Z = new Float32Array(GX * GY); now = new Float32Array(GX * GY); mask = new Float32Array(MX * GY); maskB = new Float32Array(MX * GY); stampC.width = MX; stampC.height = GY; sg = stampC.getContext('2d', { willReadFrequently: true }); rings = []; waves(world.t); now.set(Z);
+}
+function update(dt) {
+  world.t += dt; mouseEase(dt); wall.quiet += ((director.cur ? 1 : 0) - wall.quiet) * (1 - Math.exp(-dt * 1.3)); waves(world.t); direct(dt); rings = rings.filter(r => (r.t += dt) * r.v < WW + 100 && r.h * Math.exp(-r.t * 0.9) > 0.012); for (const r of rings) { const h = r.h * Math.exp(-r.t * 0.9); ring(r.x, r.y, r.t * r.v, 5, h); if (r.t > 0.3) ring(r.x, r.y, (r.t - 0.3) * r.v, 4, h * 0.5); }
+  if (mouse.near > 0.02) { const x = mouse.fx * WW, y = mouse.fy * 100, R = 9; area(x - R, y - R, x + R, y + R, (u, v, k) => { const d = ((u - x) ** 2 + (v - y) ** 2) / (R * R); if (d < 1) Z[k] = max(0, Z[k] - 0.26 * mouse.near * (1 - d) ** 2); }); }
+  const e = 1 - Math.exp(-dt * wall.stiff), q = wall.shake * 0.35; for (let i = 0; i < Z.length; i++) now[i] += (clamp(Z[i] + (q ? (Math.random() - 0.5) * q : 0)) - now[i]) * e;
+}
+function render() {
+  if (!gl) return; if (!prog) compile(); gl.viewport(0, 0, W, H); gl.bindTexture(gl.TEXTURE_2D, pinTex); gl.texImage2D(gl.TEXTURE_2D, 0, gl.R32F, GX, GY, 0, gl.RED, gl.FLOAT, now); const T = world.t; let [a, b] = LIGHTS[LIGHT] || LIGHTS.dusk; if (LIGHT === 'drift') { a = hsl(T * 0.004, 0.85, 0.62); b = hsl(T * 0.004 + 0.45, 0.9, 0.5); } const q = -2.3 + 0.35 * sin(T * 0.06), r = 0.35 + 0.4 * sin(T * 0.045 + 1);
+  gl.uniform2f(UL.res, W, H); gl.uniform2i(UL.grid, GX, GY); gl.uniform1f(UL.s, PS); gl.uniform1f(UL.bright, BRIGHT * 1.6); gl.uniform3fv(UL.metal, METAL); gl.uniform3fv(UL.la, a); gl.uniform3fv(UL.lb, b); gl.uniform2f(UL.da, cos(q), sin(q)); gl.uniform2f(UL.db, cos(r), sin(r)); gl.drawArrays(gl.TRIANGLES, 0, 3);
+}
+start();
+</script>
+</body>
+</html>

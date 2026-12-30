@@ -3,6 +3,24 @@
 Release notes for Backgrounds. The section for a version is shown in the app when that update is offered,
 so write it for users. Add a new section at the top before tagging a release.
 
+## 2.0.0
+Eight new wallpapers in the spirit of Code Rain: dark, glowing, calm most of the time, and full of surprises. Each has 20 to 26 events that come and go, four rare ones, its own colors, and room for your own messages.
+- Split-Flap Board: an old departures board that clatters through odd destinations, messages, pictures and the time.
+- Radar Room: a sweeping green scope with ships, planes and weather, and now and then something that should not be there.
+- Old Terminal: an amber computer that is always busy. It runs odd little programs, plays itself at chess, argues with the toaster and draws maps line by line.
+- Circuit City: a circuit board seen from above like a city at night, with light running through its streets.
+- Neon Signs: a wall of humming signs in the dark. They flicker, get repaired, quarrel and sometimes come alive.
+- Laser Lines: glowing vector drawings over an endless landscape, like the first arcade machines.
+- Pin Wall: thousands of metal pins rising and falling in slow waves, while hands, faces, words and animals press through from behind.
+- Constellations: a turning night sky whose stars join up into pictures that get up and move.
+- All eight react gently to the mouse if you have "React to the mouse" turned on in Settings, General.
+
+Removed: Ant Farm, City, Dino Valley, Football, Marble Machine, Meadow, Pirate Voyage, Sheep, Ski Mountain, Train and Zen Garden.
+- Their folders move to the Trash (Recycle Bin on Windows). If you changed one yourself, your copy stays where it is.
+- If one of them was your wallpaper, that screen now shows Aquarium. Pick a new one in Settings.
+
+Also new: Code Rain has 26 more events, so there are now 50 (see 1.9.0 below).
+
 ## 1.9.0
 - Code Rain: 26 new events, so there are now 50, and it goes much longer before one comes back.
   - Weather: a thunderstorm, a gale that takes somebody's hat, snow that builds its own snowman, a fire that shrinks into a campfire story, and a lighthouse sweeping its beam through the dark.

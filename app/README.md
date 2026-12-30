@@ -6,6 +6,7 @@ only the thin native wrapper differs per platform.
 
 ```
 Wallpaper - */index.html   the wallpapers (unchanged, plus a settings block — see below)
+kit/                       source of the eight dark, glowing wallpapers and the parts they share (see the project notes)
 app/shared/settings.html   the Settings window, shared by both apps
 app/mac/                   macOS wrapper (Swift + WKWebView)          → Backgrounds.app
 app/windows/               Windows wrapper (C# .NET 4.8 + WebView2)   → Backgrounds.exe
@@ -135,7 +136,7 @@ window.wallpaperMouse = (type, x, y) => { /* type: 'move', 'down' or 'leave'; x,
 
 It is called at most about 30 times a second, only while the pointer is over the desktop (or its icons), and gets
 `'leave'` when the pointer goes to a window, the Dock or taskbar, or another screen. The page never takes the click
-away from the desktop. The three built-in ones also follow the pointer in a browser with `#mouse`.
+away from the desktop. The built-in ones that react also follow the pointer in a browser with `#mouse`.
 
 Types: `range` (slider), `number`, `select`, `color` (`rrggbb` without `#`; optional `"swatches": ["ff8800", …]`, and
 `"auto": "White"` adds a button with that label for "not set"), `toggle` (adds a bare `#key`), `text`, `time` (`HH:MM`), and
