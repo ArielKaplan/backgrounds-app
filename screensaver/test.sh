@@ -127,10 +127,13 @@ check 'above "$M" 1' "$W moves ($M % of the picture changed in 4 s)"
 elif [ "$PART" = wallpapers ]; then
   echo "== every wallpaper, as Try as screen saver plays it"
   for d in "$HOME/Pictures/Backgrounds"/*/; do
-    n="$(basename "$d")"; python3 /tmp/config.py "$n"; T=$(now); engine; sleep 7; M=$(moves 2); /tmp/stop >/dev/null; gone
-    F="$(saverlog "$T" | grep "| $n | your settings" | grep -oE "[0-9]+ fps" | tail -1)"
+    n="$(basename "$d")"; python3 /tmp/config.py "$n"
+    for try in 1 2; do       # these machines stall now and then: a missing answer gets one more, longer try
+      T=$(now); engine; sleep $((3 + 4 * try)); M=$(moves 2); /tmp/stop >/dev/null; gone
+      F="$(saverlog "$T" | grep "| $n | your settings" | grep -oE "[0-9]+ fps" | tail -1)"; [ -n "$F" ] && break; echo "       $n: no answer, trying again"
+    done
     [ "$n" = "Split-Flap Board" ] && { check '[ -n "$F" ] && [ "${F% fps}" -ge 10 ]' "$n: ${F:-not shown} (mostly still between messages)"; continue; }
-    case "$n" in Flow|"Code Rain"|"Laser Lines"|"Neon Signs"|Constellations|"Radar Room"|"Circuit City"|"Old Terminal"|"Pin Wall") [ -z "$WEBGL" ];; *) false;; esac && { echo "  --   $n: $F, picture not checked (no WebGL on this machine)"; continue; }
+    case "$n" in Flow|"Code Rain"|"Laser Lines"|"Neon Signs"|Constellations|"Radar Room"|"Circuit City"|"Old Terminal"|"Pin Wall") [ -z "$WEBGL" ];; *) false;; esac && { check '[ -n "$F" ]' "$n: ${F:-never answered}"; echo "  --   $n: picture not checked (no WebGL on this machine)"; continue; }
     check '[ -n "$F" ] && [ "${F% fps}" -ge 10 ] && above "$M" 0' "$n: ${F:-not shown}, $M % changed in 2 s"
   done
 fi

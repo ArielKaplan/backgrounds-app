@@ -48,6 +48,13 @@ jobs:
         if: always()
         with: { name: smoke-mac, path: smoke, retention-days: 14 }
 
+  mac-pages:
+    runs-on: macos-15          # Apple silicon: the hosted Mac that can draw WebGL
+    steps:
+      - uses: actions/checkout@v4
+      - name: Every wallpaper and event in WebKit
+        run: swiftc -o /tmp/pages app/tests/pages-mac.swift && /tmp/pages "$PWD"
+
   windows-build:
     runs-on: windows-latest
     steps:
@@ -108,7 +115,7 @@ jobs:
 
   release:
     if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.publish)
-    needs: [tests, mac, windows-build, windows-smoke, mac-update, windows-update]
+    needs: [tests, mac, mac-pages, windows-build, windows-smoke, mac-update, windows-update]
     runs-on: ubuntu-24.04   # pinned: Playwright 1.56 does not support 26.04
     permissions:
       contents: write

@@ -49,21 +49,21 @@ log show --last 2m --predicate 'process == "Backgrounds"' --style compact 2>/dev
 cat "$SHOTS/mac-log.txt" | grep -i backgrounds | tail -20
 pkill -x Backgrounds; sleep 2
 
-# Settings written the way the settings page writes them reach the wallpaper: City at night.
+# Settings written the way the settings page writes them reach the wallpaper: Old Terminal in green.
 python3 - <<'PY'
 import json, os
 p = os.path.expanduser('~/Library/Application Support/Backgrounds/config.json')
 c = json.load(open(p))
-c['settings']['wallpaper'] = 'City'
-c['settings'].setdefault('params', {})['City'] = {'values': {'time': 'night'}, 'hash': 'time=night'}
+c['settings']['wallpaper'] = 'Old Terminal'
+c['settings'].setdefault('params', {})['Old Terminal'] = {'values': {'color': 'green'}, 'hash': 'color=green'}
 json.dump(c, open(p, 'w'))
 PY
 open "$APP"; sleep 15
 check 'pgrep -x Backgrounds >/dev/null' 'app restarts with edited settings'
-check 'grep -q "time=night" ~/Library/Application\ Support/Backgrounds/config.json' 'settings kept after restart'
+check 'grep -q "color=green" ~/Library/Application\ Support/Backgrounds/config.json' 'settings kept after restart'
 osascript -e 'tell application "System Events" to set visible of every process whose name is "Backgrounds" to false' 2>/dev/null
 sleep 2
-screencapture -x "$SHOTS/mac-3-city-night.png" || true
+screencapture -x "$SHOTS/mac-3-terminal-green.png" || true
 pkill -x Backgrounds; sleep 2
 
 # React to the mouse: a test page turns green when the pointer moves over the desktop, blue on a click and red when

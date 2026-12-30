@@ -154,7 +154,8 @@ back to the `#key=value   description` lines of the page's header comment.
   `Backgrounds-windows.zip`. The project also compiles with `dotnet build` on macOS/Linux.
 - **Tests:** `node app/tests/settings.test.mjs` and `node app/tests/wallpapers.test.mjs` (need Playwright).
   CI also runs the apps on real macOS/Windows desktops (`app/tests/smoke-*`) and a full update from 0.9.0 to
-  99.0.0 with a throwaway key (`app/tests/update-*`), including a refused badly signed update.
+  99.0.0 with a throwaway key (`app/tests/update-*`), including a refused badly signed update. `app/tests/pages-mac.swift` runs
+  every wallpaper, and every event of the kit ones, in WebKit on a real Mac.
 - The version is in `app/VERSION`; the icon is drawn by `app/icons/make_icons.py`.
 
 ## How it works
