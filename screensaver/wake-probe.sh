@@ -85,17 +85,21 @@ agent() { killall WallpaperAgent; at "agent restarted ($1)"; }
 # exactly as reported: nobody touches the Mac, the saver starts by itself, then the display goes off by itself
 sysadminctl -screenLock status 2>&1 | sed 's/^/PROBE /'; defaults -currentHost read com.apple.screensaver | sed 's/^/PROBE /'
 defaults -currentHost write com.apple.screensaver idleTime -int 60; sudo pmset -a displaysleep 2; killall cfprefsd
-open "$APP"; sleep 5; caffeinate -u -t 1; at "PROBE hands off"
-asleep() { /tmp/state | grep -q "asleep 1"; }
-for i in $(seq 40); do sleep 3; [ $((i % 5)) = 0 ] && at "PROBE waiting: $(/tmp/state) hosts $(pgrep -f MacOS/legacyScreenSaver | wc -l)"
-  [ $i = 27 ] && look A0-idle-saver; asleep && break; done
-at "PROBE display off by itself: $(/tmp/state)"; asleep || { echo "PROBE never slept"; pmset -g assertions | head -30; off; }
+sudo pmset -a displaysleep 30; open "$APP"; sleep 5
+off 3; wake; at "PROBE hands off"        # macOS starts counting idle time again after a wake
+hosts() { pgrep -f MacOS/legacyScreenSaver | wc -l | tr -d ' '; }
+for i in $(seq 30); do sleep 3; [ "$(hosts)" -gt 0 ] && break; done
+at "PROBE saver by itself: $(/tmp/state) hosts $(hosts)"; [ "$(hosts)" -gt 0 ] || { echo "PROBE saver did not start"; }
+if [ "$(hosts)" -gt 0 ]; then
+sleep 6; look A0-idle-saver; sleep 300; look A1-after-5-minutes      # past the 5 minutes before a password is needed
+off
 sleep 8; wake; look B1-woken; sleep 6; look B2-later
 off; wake; /tmp/sac SACScreenSaverStopNow; /tmp/sac SACScreenSaverStartNow; sleep 4; look C1-stop-start
 off; wake; look C2-woken-again
 off 5; python3 /tmp/desk.py; agent swap; sleep 6; wake; look E1-swapped; off; wake; look E2-swapped-again
 /tmp/type move; sleep 1; /tmp/type asdfgh; sleep 1; look E3-typed
 cp /tmp/normal.plist "$STORE"; agent restore; sleep 8; look E4-restored
+fi
 echo "=== notifications"; cat /tmp/watch.txt | head -150
 echo "=== saver"; /usr/bin/log show --info --start "$START" --style compact --predicate 'subsystem == "com.arielkaplan.backgrounds.screensaver" AND process BEGINSWITH "legacyScreenSaver"' 2>/dev/null | cut -c12-300 | head -400
 echo "=== loginwindow"; /usr/bin/log show --start "$START" --style compact --predicate '(process == "loginwindow" OR process == "ScreenSaverEngine" OR process == "WallpaperAgent") AND (eventMessage CONTAINS[c] "screensaver" OR eventMessage CONTAINS[c] "screen saver" OR eventMessage CONTAINS[c] "display")' 2>/dev/null | cut -c12-330 | grep -v -i 'coreanim\|PMDisplaySleepIsBlocked\|SkyLight\|IOMobileFrame\|lifecycle action nothing\|No property\|updated in runtime\|AppExit\|TAL\]\|setState' | head -500
