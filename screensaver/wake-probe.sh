@@ -51,13 +51,33 @@ mkdir -p "$(dirname "$CONFIG")"; echo '{"settings": {"wallpaper": "Room"}}' > "$
 defaults -currentHost write com.apple.screensaver idleTime -int 60
 START=$(date '+%Y-%m-%d %H:%M:%S')
 open "$APP" --args --screen-saver on; sleep 12; pkill -x Backgrounds; sleep 2
-open "$APP" --args --lock; sleep 18; look A0-locked
-off; wake; look A1-woken; sleep 8; look A2-later; sleep 60; look A3-idle
-at "== launch the engine after waking"; off; wake; engine; sleep 6; look B1
-at "== SACScreenSaverStartNow after waking"; off; wake; /tmp/sac SACScreenSaverStartNow; sleep 6; look C1
-at "== while the display is off"; off 6; engine; sleep 6; wake; look D1
-off 6; /tmp/sac SACScreenSaverStartNow; sleep 6; wake; look D2
-at "== lock again after waking"; off; wake; /tmp/sac SACLockScreenImmediate; sleep 3; engine; sleep 6; look E1
+if [ "$PART" = reset ]; then
+open "$APP" --args --lock; sleep 18; look A0-locked; pkill -x Backgrounds
+S=/tmp/sac
+off; wake; $S SACScreenSaverStopNow; $S SACScreenSaverStartNow; sleep 5; look R1-stop-start
+off; wake; $S SACScreenSaverStopNow; sleep 1.5; $S SACScreenSaverStartNow; sleep 5; look R2-stop-wait-start
+$S SACLockScreenImmediate; sleep 4; look R3-then-lock
+off; $S SACScreenSaverStopNow; sleep 1; wake; $S SACScreenSaverStartNow; sleep 5; look R4-stop-asleep
+off; wake; $S SACScreenSaverStopNow; sleep 1; engine; sleep 6; look R5-stop-engine
+off 5; $S SACScreenSaverStopNow; $S SACScreenSaverStartNow; sleep 4; wake; look R6-all-asleep
+else
+cat > /tmp/desk.py <<'PY'
+# the screen saver also as the desktop picture, on every display and Space
+import plistlib, os
+p = os.path.expanduser('~/Library/Application Support/com.apple.wallpaper/Store/Index.plist'); d = plistlib.load(open(p, 'rb')); n = 0
+def walk(x):
+    global n
+    if 'Desktop' in x and 'Idle' in x: x['Desktop']['Content']['Choices'] = x['Idle']['Content']['Choices']; n += 1
+    for v in x.values():
+        if isinstance(v, dict): walk(v)
+walk(d); plistlib.dump(d, open(p, 'wb'), fmt=plistlib.FMT_BINARY); print('entries', n)
+PY
+python3 /tmp/desk.py; killall WallpaperAgent; sleep 15; pgrep -lf legacyScreenSaver; look D0-desktop
+open -a TextEdit; sleep 5; look D1-desktop-with-window
+/tmp/sac SACLockScreenImmediate; sleep 6; look D2-plain-lock; sleep 6
+off; wake; look D3-woken; sleep 5; look D4-later; off 30; wake; look D5-woken-again
+plutil -p "$HOME/Library/Application Support/com.apple.wallpaper/Store/Index.plist" | grep -i provider
+fi
 echo "=== notifications"; cat /tmp/watch.txt | head -150
-echo "=== saver"; /usr/bin/log show --start "$START" --style compact --predicate 'subsystem == "com.arielkaplan.backgrounds.screensaver" AND process BEGINSWITH "legacyScreenSaver"' 2>/dev/null | cut -c12-230 | head -150
-echo "=== loginwindow"; /usr/bin/log show --start "$START" --style compact --predicate '(process == "loginwindow" OR process == "ScreenSaverEngine" OR process == "WallpaperAgent") AND (eventMessage CONTAINS[c] "screensaver" OR eventMessage CONTAINS[c] "screen saver" OR eventMessage CONTAINS[c] "display")' 2>/dev/null | cut -c12-330 | grep -v -i 'coreanim\|WallpaperAgent\|PMDisplaySleepIsBlocked' | head -500
+echo "=== saver"; /usr/bin/log show --info --start "$START" --style compact --predicate 'subsystem == "com.arielkaplan.backgrounds.screensaver" AND process BEGINSWITH "legacyScreenSaver"' 2>/dev/null | cut -c12-230 | head -150
+echo "=== loginwindow"; /usr/bin/log show --start "$START" --style compact --predicate '(process == "loginwindow" OR process == "ScreenSaverEngine" OR process == "WallpaperAgent") AND (eventMessage CONTAINS[c] "screensaver" OR eventMessage CONTAINS[c] "screen saver" OR eventMessage CONTAINS[c] "display")' 2>/dev/null | cut -c12-330 | grep -v -i 'coreanim\|PMDisplaySleepIsBlocked\|SkyLight\|IOMobileFrame\|lifecycle action nothing\|No property\|updated in runtime\|AppExit\|TAL\]\|setState' | head -500
