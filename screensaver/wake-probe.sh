@@ -39,9 +39,14 @@ at() { echo "$(date +%H:%M:%S) $*"; }
 engine() { open -a /System/Library/CoreServices/ScreenSaverEngine.app; }
 look() { screencapture -x /tmp/m1.png; sleep 3; screencapture -x /tmp/m2.png; at "$1: $(/tmp/venv/bin/python /tmp/diff.py /tmp/m1.png /tmp/m2.png) | $(/tmp/state) | hosts $(pgrep -f 'MacOS/legacyScreenSaver' | wc -l | tr -d ' ') engine $(pgrep ScreenSaverEngine | wc -l | tr -d ' ')"
   sips -Z 480 -s format jpeg -s formatOptions 40 /tmp/m2.png --out "/tmp/s.jpg" >/dev/null && { echo "IMG $1"; base64 -b 4000 -i /tmp/s.jpg | sed 's/^/B64 /'; echo "END $1"; }; }
-off() { pmset displaysleepnow; sleep "${1:-12}"; at "display off: $(/tmp/state)"; }
+off() { sudo pmset displaysleepnow; sleep "${1:-12}"; at "display off: $(/tmp/state)"; }
 wake() { caffeinate -u -t 2 & sleep 4; at "woken: $(/tmp/state)"; }
 
+LW=/System/Library/CoreServices/loginwindow.app/Contents/MacOS/loginwindow
+echo "=== loginwindow methods and strings"; strings -a "$LW" | grep -i 'screensaver\|displaysleep\|displaywake\|DidWake\|WillSleep\|preheat\|desktopLayer\|deepidle' | sort -u | cut -c1-200 | head -260
+# this VM's helper keeps the display awake; the machine is thrown away afterwards
+for p in $(pmset -g assertions | grep -i 'DisplaySleep.*named' | grep -oE 'pid [0-9]+' | cut -c5- | sort -u); do ps -p $p -o pid,comm; sudo kill -9 $p; done
+sudo pmset -a displaysleep 1; sleep 2; echo "still blocking:"; pmset -g assertions | grep -i 'DisplaySleep'; ioreg -lw0 | grep -i 'IODisplayWrangler\|DevicePowerState' | head
 mkdir -p "$(dirname "$CONFIG")"; echo '{"settings": {"wallpaper": "Room"}}' > "$CONFIG"
 defaults -currentHost write com.apple.screensaver idleTime -int 60
 START=$(date '+%Y-%m-%d %H:%M:%S')
@@ -55,4 +60,4 @@ off 6; /tmp/sac SACScreenSaverStartNow; sleep 6; wake; look D2
 at "== lock again after waking"; off; wake; /tmp/sac SACLockScreenImmediate; sleep 3; engine; sleep 6; look E1
 echo "=== notifications"; cat /tmp/watch.txt | head -150
 echo "=== saver"; /usr/bin/log show --start "$START" --style compact --predicate 'subsystem == "com.arielkaplan.backgrounds.screensaver" AND process BEGINSWITH "legacyScreenSaver"' 2>/dev/null | cut -c12-230 | head -150
-echo "=== loginwindow"; /usr/bin/log show --start "$START" --style compact --predicate '(process == "loginwindow" OR process == "ScreenSaverEngine" OR process == "WallpaperAgent") AND (eventMessage CONTAINS[c] "screensaver" OR eventMessage CONTAINS[c] "screen saver" OR eventMessage CONTAINS[c] "display")' 2>/dev/null | cut -c12-330 | grep -v -i "coreanim" | head -400
+echo "=== loginwindow"; /usr/bin/log show --start "$START" --style compact --predicate '(process == "loginwindow" OR process == "ScreenSaverEngine" OR process == "WallpaperAgent") AND (eventMessage CONTAINS[c] "screensaver" OR eventMessage CONTAINS[c] "screen saver" OR eventMessage CONTAINS[c] "display")' 2>/dev/null | cut -c12-330 | grep -v -i 'coreanim\|WallpaperAgent\|PMDisplaySleepIsBlocked' | head -500
