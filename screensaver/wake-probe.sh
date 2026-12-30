@@ -50,8 +50,8 @@ sudo pmset -a displaysleep 1; sleep 2; echo "still blocking:"; pmset -g assertio
 mkdir -p "$(dirname "$CONFIG")"; echo '{"settings": {"wallpaper": "Room"}}' > "$CONFIG"
 defaults -currentHost write com.apple.screensaver idleTime -int 60
 START=$(date '+%Y-%m-%d %H:%M:%S')
-# a password of our own on this throwaway machine, so that signing in can be tried
-sudo dscl . -passwd "/Users/$USER" asdfgh; dscl . -authonly "$USER" asdfgh && echo "PROBE test password set"
+# a password of our own for this throwaway machine's user, so that signing in can be tried
+password() { sudo dscl . -delete "/Users/$USER" AuthenticationAuthority; sudo dscl . -passwd "/Users/$USER" asdfgh; dscl . -authonly "$USER" asdfgh && echo "PROBE test password set"; }
 cat > /tmp/type.swift <<'EOT'
 import CoreGraphics
 import Foundation
@@ -79,18 +79,18 @@ DistributedNotificationCenter.default().postNotificationName(Notification.Name(C
 EOT
 swiftc -o /tmp/post /tmp/post.swift
 STORE="$HOME/Library/Application Support/com.apple.wallpaper/Store/Index.plist"
-open "$APP" --args --screen-saver on; sleep 12; touch "$HOME/Pictures/Backgrounds/.diag"
+open "$APP" --args --screen-saver on; sleep 12; pkill -x Backgrounds; sleep 2; touch "$HOME/Pictures/Backgrounds/.diag"
 cp "$STORE" /tmp/normal.plist
 agent() { killall WallpaperAgent; at "agent restarted ($1)"; }
-open "$APP" --args --lock; sleep 18; look A0-locked
+open "$APP" --args --lock; sleep 18; look A0-locked; /tmp/state | grep -q "locked 1" || { echo "PROBE did not lock"; exit 1; }
 # swap the picture while the display is off
 off 5; python3 /tmp/desk.py; agent swap; sleep 6; at "after swap: $(/tmp/state)"; wake; look S1-woken; sleep 8; look S2-later
 off; wake; look S3-woken-again
-/tmp/type move; sleep 2; look S4-mouse-moved; /tmp/type asdfgh; sleep 1; look S5-typed; /tmp/type "" enter; sleep 6; look S6-signed-in
+password; /tmp/type move; sleep 2; look S4-mouse-moved; /tmp/type asdfgh; sleep 1; look S5-typed; /tmp/type "" enter; sleep 6; look S6-signed-in
 cp /tmp/normal.plist "$STORE"; agent restore; sleep 8; look S7-restored
 if /tmp/state | grep -q "locked 1"; then echo "PROBE still locked, so what follows starts locked"; fi
 # moving before the Mac locks: why does it stop, and what starts it again?
-python3 /tmp/desk.py; agent diag; sleep 14; look D0-desktop; /tmp/sac SACLockScreenImmediate; sleep 8; look D1-locked
+pkill -x Backgrounds; caffeinate -d -t 200 & caffeinate -u -t 5 & python3 /tmp/desk.py; agent diag; sleep 14; look D0-desktop; /tmp/sac SACLockScreenImmediate; caffeinate -u -t 5 & sleep 8; look D1-locked
 for r in activity order readd reload; do /tmp/post bgprobe.$r; sleep 5; look "D-$r"; done
 agent again; sleep 8; look D-agent
 echo "=== notifications"; cat /tmp/watch.txt | head -150
