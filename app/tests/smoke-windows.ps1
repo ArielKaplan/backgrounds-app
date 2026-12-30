@@ -133,21 +133,21 @@ if ($hosts.Count -ge 1) {
   Check ([W]::VisibleKids($h) -ge 1) 'web view resumes when uncovered'
 }
 
-# Settings written the way the settings page writes them reach the wallpaper: City at night.
+# Settings written the way the settings page writes them reach the wallpaper: Old Terminal in green.
 Stop-Process -Id $proc.Id -Force; Start-Sleep 2
 $cfgPath = "$env:APPDATA\Backgrounds\config.json"
 $cfg = Get-Content $cfgPath -Raw | ConvertFrom-Json
-$cfg.settings.wallpaper = 'City'
-$params = [pscustomobject]@{ City = [pscustomobject]@{ values = [pscustomobject]@{ time = 'night' }; hash = 'time=night' } }
+$cfg.settings.wallpaper = 'Old Terminal'
+$params = [pscustomobject]@{ 'Old Terminal' = [pscustomobject]@{ values = [pscustomobject]@{ color = 'green' }; hash = 'color=green' } }
 $cfg.settings | Add-Member -NotePropertyName params -NotePropertyValue $params -Force
 $cfg | ConvertTo-Json -Depth 20 | Set-Content $cfgPath -Encoding UTF8
 $proc = Start-Process $exe -PassThru
 Start-Sleep 20
 Check (!$proc.HasExited) 'app restarts with edited settings'
-Check ((Get-Content $cfgPath -Raw) -match 'time=night') 'settings kept after restart'
+Check ((Get-Content $cfgPath -Raw) -match 'color=green') 'settings kept after restart'
 (New-Object -ComObject Shell.Application).MinimizeAll()
 Start-Sleep 3
-Shot 'windows-5-city-night'
+Shot 'windows-5-terminal-green'
 
 # React to the mouse: a test page turns green when the pointer moves over the desktop, blue on a click and red when
 # it leaves. The pointer really moves; the colour is read from the screen.
