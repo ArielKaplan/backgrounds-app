@@ -27,6 +27,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             SettingsWindowController.shared.pushState()
         }
         ScreenSaver.shared.start()
+        WakePicture.shared.start()      // before DesktopStill: puts the desktop picture back if that was missed
         DesktopStill.shared.onChange = { SettingsWindowController.shared.pushState() }
         DesktopStill.shared.start()
         // `open Backgrounds.app --args --screen-saver on|off`: same as the switch in the settings (used by the tests).
@@ -62,6 +63,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     func applicationWillTerminate(_ note: Notification) {
+        WakePicture.shared.putBack()
         WallpaperManager.shared.tearDownAll()
     }
 

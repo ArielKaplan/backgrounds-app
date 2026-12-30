@@ -15,7 +15,7 @@ final class ScreenSaver: NSObject {
     private let fm = FileManager.default
     private var home: URL { fm.homeDirectoryForCurrentUser }
     private var bundled: URL? { Bundle.main.url(forResource: "Backgrounds", withExtension: "saver") }
-    private var installed: URL { home.appendingPathComponent("Library/Screen Savers/Backgrounds.saver") }
+    var installed: URL { home.appendingPathComponent("Library/Screen Savers/Backgrounds.saver") }
     private var backupURL: URL { Store.shared.supportDir.appendingPathComponent("screensaver-backup.plist") }
     private var usesStore: Bool { WallpaperStore.used }
     private static let bundleID = "com.arielkaplan.backgrounds.screensaver"
@@ -84,6 +84,7 @@ final class ScreenSaver: NSObject {
 
     func set(_ on: Bool, done: @escaping () -> Void) {
         guard !busy else { done(); return }
+        WakePicture.shared.putBack()
         error = nil
         do {
             if on {
@@ -204,7 +205,7 @@ final class ScreenSaver: NSObject {
 
     // MARK: the wallpaper store
 
-    private static func idle(_ saver: URL) -> NSDictionary {
+    static func idle(_ saver: URL) -> NSDictionary {
         let cfg = try? PropertyListSerialization.data(fromPropertyList: ["module": ["relative": saver.absoluteString.hasSuffix("/")
             ? String(saver.absoluteString.dropLast()) : saver.absoluteString]], format: .binary, options: 0)
         let now = Date()
@@ -212,7 +213,7 @@ final class ScreenSaver: NSObject {
                             "Shuffle": "$null"] as [String: Any], "LastSet": now, "LastUse": now]
     }
 
-    private static func isOurs(_ part: Any?) -> Bool {
+    static func isOurs(_ part: Any?) -> Bool {
         guard let c = (part as? NSDictionary)?["Content"] as? NSDictionary, let list = c["Choices"] as? [NSDictionary] else { return false }
         return list.contains {
             guard $0["Provider"] as? String == provider, let d = $0["Configuration"] as? Data,

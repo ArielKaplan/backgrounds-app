@@ -26,6 +26,7 @@ final class BackgroundsSaverView: ScreenSaverView, WKNavigationDelegate, WKScrip
     private var lastFrames = 0.0
     private var lastProbe = Date()
     private var probes = 0
+    private var nap: Timer?                 // running while the display is off
     private static var running = 0          // pages currently shown in this process
 
     override init?(frame: NSRect, isPreview: Bool) {
@@ -42,30 +43,6 @@ final class BackgroundsSaverView: ScreenSaverView, WKNavigationDelegate, WKScrip
         for n in ["com.apple.screensaver.willstop", "com.apple.screensaver.didstop"] {
             dnc.addObserver(self, selector: #selector(saverStopped(_:)), name: Notification.Name(n), object: nil,
                             suspensionBehavior: .deliverImmediately)
-        }
-    }
-
-    // EXPERIMENT, to be removed: what a page that stopped moving looks like from inside, and what wakes it
-    private var diag: Timer?, diagFrames = 0.0, box: CALayer?, activity: NSObjectProtocol?
-    private func startDiag() {
-        guard diag == nil, FileManager.default.fileExists(atPath: Choice.home.appendingPathComponent("Pictures/Backgrounds/.diag").path) else { return }
-        for n in ["readd", "reload", "order", "activity"] { DistributedNotificationCenter.default().addObserver(self, selector: #selector(remedy(_:)), name: Notification.Name("bgprobe." + n), object: nil, suspensionBehavior: .deliverImmediately) }
-        diag = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
-            guard let self = self, let wv = self.webView else { return }
-            let w = self.window
-            let head = "win \(w?.isVisible ?? false) occl \(w?.occlusionState.rawValue ?? 0) hidden \(self.isHiddenOrHasHiddenAncestor) screen \(w?.screen != nil) level \(w?.level.rawValue ?? -1) alpha \(w?.alphaValue ?? -1)"
-            say("DIAG host alive %@", head)
-            wv.evaluateJavaScript("[window.__saverFrames, document.visibilityState, window.__t||(setInterval(function(){window.__t++},100),window.__t=1)].join(' ')") { v, e in say("DIAG page %@ %@", String(describing: v), e?.localizedDescription ?? "") }
-        }
-    }
-    @objc private func remedy(_ n: Notification) {
-        say("DIAG remedy %@", n.name.rawValue)
-        guard let wv = webView else { return }
-        switch n.name.rawValue {
-        case "bgprobe.readd": wv.removeFromSuperview(); addSubview(wv)
-        case "bgprobe.reload": if let c = choice { load(c) }
-        case "bgprobe.order": window?.orderFrontRegardless()
-        default: activity = ProcessInfo.processInfo.beginActivity(options: [.userInitiated, .latencyCritical], reason: "probe")
         }
     }
 
@@ -88,7 +65,7 @@ final class BackgroundsSaverView: ScreenSaverView, WKNavigationDelegate, WKScrip
             guard let self = self, self.isAnimating, self.webView == nil else { return }
             Self.running += 1
             self.load(Choice.current(for: self.window?.screen))
-            self.startDiag()
+            self.napWhileDark()
         }
     }
 
@@ -97,6 +74,26 @@ final class BackgroundsSaverView: ScreenSaverView, WKNavigationDelegate, WKScrip
         say("stopAnimation")
         tearDown()
     }
+
+    /// The app has macOS load us while the display is off, to be ready when it wakes (WakePicture.swift). Draw the first
+    /// picture, then hide the page, which stops it, until there is someone to see it.
+    private func napWhileDark() {
+        nap?.invalidate(); nap = nil
+        guard Self.dark else { return }
+        let started = Date()
+        nap = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] t in
+            guard let self = self, let wv = self.webView else { t.invalidate(); return }
+            if !Self.dark {
+                t.invalidate(); self.nap = nil
+                if wv.isHidden { wv.isHidden = false; say("display on: playing again") }
+            } else if !wv.isHidden, Date().timeIntervalSince(started) > 5 {
+                wv.isHidden = true
+                say("display off: waiting")
+            }
+        }
+        nap?.tolerance = 0.1
+    }
+    private static var dark: Bool { CGDisplayIsAsleep(CGMainDisplayID()) != 0 }
 
     /// Since macOS 14 the host often keeps old savers alive (and drawing) after they are dismissed.
     /// Stop our page at once, and end the host process if nothing new has started a moment later.
@@ -113,7 +110,7 @@ final class BackgroundsSaverView: ScreenSaverView, WKNavigationDelegate, WKScrip
     }
 
     private func tearDown() {
-        diag?.invalidate(); diag = nil
+        nap?.invalidate(); nap = nil
         probe?.invalidate(); probe = nil
         label.removeFromSuperview()
         guard let wv = webView else { return }

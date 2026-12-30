@@ -57,7 +57,9 @@ It needs the Microsoft Edge WebView2 Runtime, which Windows 11 and up-to-date Wi
 Settings > General > **Play on the lock screen** installs `Backgrounds.saver` (source in `/screensaver`, shipped inside
 the app) and selects it in macOS (`app/mac/Sources/ScreenSaver.swift`). It plays the wallpaper and options chosen in the
 app. **Lock Screen** in the menu starts it and then locks, so it plays behind the password field; on a normal lock macOS
-shows the desktop picture until the idle time has passed, and apps can't change that. `screensaver/test.sh` checks all
+shows the desktop picture until the idle time has passed, and apps can't change that. When the display of a locked Mac goes off, macOS ends the screen saver for good and shows the
+desktop picture after waking; on macOS 26 the app therefore puts its screen saver in the place of the desktop picture
+while the Mac is locked and dark, and puts the real one back at unlock (`app/mac/Sources/WakePicture.swift`). `screensaver/test.sh` checks all
 of this on real Macs in CI.
 
 ## Updates

@@ -33,6 +33,7 @@ final class DesktopStill {
 
     func set(_ on: Bool, done: @escaping () -> Void) {
         guard !busy, on != isOn else { done(); return }
+        WakePicture.shared.putBack()
         error = nil
         if on {
             do { try backUp() } catch {
@@ -62,7 +63,7 @@ final class DesktopStill {
     }
 
     private func refresh() {
-        guard isOn else { return }
+        guard isOn, !WakePicture.shared.active else { return }
         for info in WallpaperManager.screens() {
             guard let win = WallpaperManager.shared.window(info.id) else {     // no wallpaper on this screen: its own picture
                 latest[info.id] = nil
@@ -92,7 +93,7 @@ final class DesktopStill {
     }
 
     private func useLatest() {
-        guard isOn else { return }
+        guard isOn, !WakePicture.shared.active else { return }
         for info in WallpaperManager.screens() {
             guard let url = latest[info.id], NSWorkspace.shared.desktopImageURL(for: info.screen)?.path != url.path else { continue }
             do { try NSWorkspace.shared.setDesktopImageURL(url, for: info.screen, options: [.imageScaling: NSImageScaling.scaleProportionallyUpOrDown.rawValue, .allowClipping: true]) }

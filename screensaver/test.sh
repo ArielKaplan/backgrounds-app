@@ -1,7 +1,6 @@
 #!/bin/bash
 # CI only (it changes the screen saver, and locks the Mac at the end): turns the screen saver on through the built
-# app, then checks it in macOS's own engine. PART (run side by side in CI): core, wallpapers, menu or still.
-# Starting after the idle time can't be tested there: the CI Macs hold a "never sleep" assertion that also blocks it.
+# app, then checks it in macOS's own engine. PART (run side by side in CI): core, wallpapers, menu, still or wake.
 set -u
 [ "${CI:-}" = true ] || { echo "CI only"; exit 1; }
 cd "$(dirname "$0")/.."
@@ -74,7 +73,7 @@ mkdir -p "$(dirname "$CONFIG")"
 # The macOS 26 and Intel CI machines are virtual and can't show any WebGL picture (not even a plain colour), so Flow is
 # only checked on macOS 15 / Apple silicon.
 WEBGL=; [ "$(uname -m)" = arm64 ] && [ "$(sw_vers -productVersion | cut -d. -f1)" = 15 ] && WEBGL=1
-W=Aquarium; [ -n "$WEBGL" ] && W=Flow; case "$PART" in menu) W=Room;; esac
+W=Aquarium; [ -n "$WEBGL" ] && W=Flow; case "$PART" in menu|wake) W=Room;; esac
 echo '{"settings": {"wallpaper": "'$W'"}}' > "$CONFIG"
 echo "before:"; python3 /tmp/store.py show "$STORE"; cp "$STORE" /tmp/before.plist
 turn on
@@ -173,6 +172,72 @@ L="$(saverlog "$T")"; echo "$L" | cut -c1-200
 check 'locked' 'the Mac is locked'
 check 'echo "$L" | grep -q loading' 'the wallpaper plays'
 check 'above "$M" 0.3' "and keeps moving on the lock screen ($M % changed in 4 s)"
+fi
+if [ "$PART" = wake ]; then
+echo "== the display of the locked Mac goes off and on again"
+cat > /tmp/state.swift <<'EOF'
+import CoreGraphics
+let d = CGSessionCopyCurrentDictionary() as? [String: Any]
+print("locked \(d?["CGSSessionScreenIsLocked"] ?? 0) asleep \(CGDisplayIsAsleep(CGMainDisplayID()))")
+EOF
+swiftc -o /tmp/state /tmp/state.swift
+cat > /tmp/type.swift <<'EOF'
+import CoreGraphics
+import Foundation
+let src = CGEventSource(stateID: .hidSystemState)
+for (code, text) in [(0, "a"), (1, "s"), (2, "d"), (3, "f")] as [(CGKeyCode, String)] {
+    for down in [true, false] {
+        let e = CGEvent(keyboardEventSource: src, virtualKey: code, keyDown: down)!, u = Array(text.utf16)
+        e.keyboardSetUnicodeString(stringLength: u.count, unicodeString: u); e.post(tap: .cghidEventTap); usleep(40000)
+    }
+}
+EOF
+swiftc -o /tmp/type /tmp/type.swift
+off() { sudo pmset displaysleepnow; sleep "${1:-12}"; echo "$(date +%T) off: $(/tmp/state)"; }
+wake() { caffeinate -u -t 1; sleep "${1:-3}"; echo "$(date +%T) woken: $(/tmp/state)"; }
+is() { /tmp/state | grep -q "$1"; }
+desk() { python3 /tmp/store.py desktops "$STORE"; }
+applog() { /usr/bin/log show --start "$1" --style compact --predicate 'process == "Backgrounds" AND eventMessage CONTAINS "Backgrounds:"' 2>/dev/null | cut -c12-200; }
+hosts() { pgrep -f MacOS/legacyScreenSaver | wc -l | tr -d ' '; }
+BACKUP="$HOME/Library/Application Support/Backgrounds/wake-backup.plist"
+NEW=; [ "$(sw_vers -productVersion | cut -d. -f1)" -ge 26 ] && NEW=1
+# These machines keep the display awake through a helper; each one is thrown away afterwards.
+for p in $(pmset -g assertions | grep -i 'DisplaySleep.*named' | grep -oE 'pid [0-9]+' | cut -c5- | sort -u); do sudo kill -9 "$p"; done
+sudo pmset -a displaysleep 30; defaults -currentHost write com.apple.screensaver idleTime -int 60; desk > /tmp/d0; T0=$(now)
+
+echo "-- off and on while no password is needed yet: everything must be as before"
+for try in 1 2 3; do       # macOS counts idle time anew after this, so the screen saver can start by itself
+  off 10; wake; sleep 8
+  is "locked 0" && check 'desk | diff /tmp/d0 -' 'desktop picture unchanged after unlocking'
+  check '[ ! -e "$BACKUP" ]' 'nothing left to put back'
+  for i in $(seq 25); do sleep 3; [ "$(hosts)" -gt 0 ] && break 2; done
+done
+check '[ "$(hosts)" -gt 0 ]' 'the screen saver starts by itself'
+sleep 310                  # these Macs ask for a password only 5 minutes after that
+echo "-- off and on while locked"
+off 14; desk
+if [ -n "$NEW" ]; then check 'is "asleep 1"' 'the display stays off'; check '[ -e "$BACKUP" ] && desk | grep -q Backgrounds.saver' 'the lock screen is prepared'
+else check 'desk | diff /tmp/d0 -' 'left alone on this macOS version'; fi
+T=$(now); wake 2; M=$(moves 3); shot 9-woken; saverlog "$T" | tail -5 | cut -c1-200
+check 'locked' 'still locked'
+[ -n "$NEW" ] && check 'above "$M" 0.3' "the wallpaper moves at once after waking ($M % changed in 3 s)"
+off; wake 2; M=$(moves 3); shot 10-woken-again
+[ -n "$NEW" ] && check 'above "$M" 0.3' "and after the next time ($M %)"
+screencapture -x /tmp/k0.png; /tmp/type; sleep 1; shot 11-typed
+check 'locked' 'typing reaches the password field, the Mac stays locked'
+sudo pmset -a displaysleep 1; for i in $(seq 40); do sleep 3; is "asleep 1" && break; done
+check 'is "asleep 1"' 'the display still goes off by itself on the lock screen'
+wake
+echo "-- the app quits while the Mac is locked (as for an update)"
+osascript -e 'quit app "Backgrounds"' || pkill -x Backgrounds; sleep 5
+check 'desk | diff /tmp/d0 -' 'the desktop picture is back'
+echo "-- the app is killed while its picture is in place"
+if [ -n "$NEW" ]; then
+open "$APP"; sleep 6; off 14; check 'desk | grep -q Backgrounds.saver' 'prepared again'; pkill -9 -x Backgrounds; sleep 1; wake
+check '[ -e "$BACKUP" ]' 'the way back is kept'
+fi
+check 'python3 /tmp/store.py show "$STORE" | grep Idle | grep -q Backgrounds.saver' 'screen saver still selected'
+applog "$T0"; saverlog "$T0" | grep -v fps | tail -40 | cut -c1-160
 fi
 [ $fail -gt 0 ] && { echo "$fail FAILED"; exit 1; }
 echo "all passed"

@@ -3,6 +3,9 @@
 Release notes for Backgrounds. The section for a version is shown in the app when that update is offered,
 so write it for users. Add a new section at the top before tagging a release.
 
+## 2.1.1
+- Mac, on macOS 26: when the display goes off while the Mac is locked, the wallpaper is now moving again as soon as the display wakes. Before, the lock screen showed a still picture. Your own desktop picture comes back when you unlock, and nothing extra runs while you use the Mac. macOS 15 and earlier don't allow this.
+
 ## 2.1.0
 - New wallpaper, Light Pegs: glowing colored pegs in a black board, like the toy. Twenty pictures build themselves peg by peg, from a sailboat and a hot-air balloon to a robot and a cat. They move for a while, then the pegs drop out and the next one begins. With 28 events and room for your own messages.
 - Circuit City is completely rebuilt. It is now a real circuit board, with chips, capacitors, solder and copper traces, laid out like a real city seen from above.
