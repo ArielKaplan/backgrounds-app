@@ -6,7 +6,7 @@ jobs:
   probe:
     strategy:
       fail-fast: false
-      matrix: { os: [macos-26, macos-15], part: [reset, desktop] }
+      matrix: { os: [macos-26, macos-15, macos-15-intel], part: [desktop] }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     steps:

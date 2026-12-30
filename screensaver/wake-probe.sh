@@ -77,6 +77,20 @@ open -a TextEdit; sleep 5; look D1-desktop-with-window
 /tmp/sac SACLockScreenImmediate; sleep 6; look D2-plain-lock; sleep 6
 off; wake; look D3-woken; sleep 5; look D4-later; off 30; wake; look D5-woken-again
 plutil -p "$HOME/Library/Application Support/com.apple.wallpaper/Store/Index.plist" | grep -i provider
+echo "PROBE cpu: $(ps -Ao pcpu,comm | grep -i 'legacyScreen\|WallpaperAgent\|WebContent' | tr '\n' ';')"
+# sign in by typing the password, as a person would
+cat > /tmp/type.swift <<'EOT'
+import CoreGraphics
+import Foundation
+let src = CGEventSource(stateID: .hidSystemState)
+func key(_ code: CGKeyCode, _ text: String?) { for down in [true, false] { let e = CGEvent(keyboardEventSource: src, virtualKey: code, keyDown: down)!; if let t = text { let u = Array(t.utf16); e.keyboardSetUnicodeString(stringLength: u.count, unicodeString: u) }; e.post(tap: .cghidEventTap); usleep(40000) } }
+let codes: [Character: CGKeyCode] = ["a": 0, "s": 1, "d": 2, "f": 3, "g": 5, "h": 4]
+if CommandLine.arguments[1] == "move" { for i in 0..<30 { CGEvent(mouseEventSource: src, mouseType: .mouseMoved, mouseCursorPosition: CGPoint(x: 300 + i * 8, y: 300), mouseButton: .left)!.post(tap: .cghidEventTap); usleep(20000) } }
+else { for c in CommandLine.arguments[1] { key(codes[c]!, String(c)) }; if CommandLine.arguments.count > 2 { usleep(300000); key(36, nil) } }
+EOT
+swiftc -o /tmp/type /tmp/type.swift
+sudo sysadminctl -resetPasswordFor "$USER" -newPassword asdfgh 2>&1 | tail -2; sudo dscl . -authonly "$USER" asdfgh && echo "PROBE test password set"
+off; wake; /tmp/type move; sleep 2; look D6-mouse-moved; /tmp/type asdfgh; sleep 1; look D7-typed; /tmp/type "" enter; sleep 6; look D8-signed-in
 fi
 echo "=== notifications"; cat /tmp/watch.txt | head -150
 echo "=== saver"; /usr/bin/log show --info --start "$START" --style compact --predicate 'subsystem == "com.arielkaplan.backgrounds.screensaver" AND process BEGINSWITH "legacyScreenSaver"' 2>/dev/null | cut -c12-230 | head -150
