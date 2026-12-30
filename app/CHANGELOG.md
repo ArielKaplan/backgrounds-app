@@ -3,6 +3,15 @@
 Release notes for Backgrounds. The section for a version is shown in the app when that update is offered,
 so write it for users. Add a new section at the top before tagging a release.
 
+## 1.9.0
+- Code Rain: 26 new events, so there are now 50, and it goes much longer before one comes back.
+  - Weather: a thunderstorm, a gale that takes somebody's hat, snow that builds its own snowman, a fire that shrinks into a campfire story, and a lighthouse sweeping its beam through the dark.
+  - Little stories: a duck family with one easily distracted duckling, a UFO that borrows a cow, a rocket launch, and somebody who finally turns the rain off at the tap.
+  - Games and gags: a hungry yellow circle, a word knocked to pieces brick by brick, a word that comes alive (the Game of Life), a bug in the code, far too many dialog boxes, "Downloading more rain", and a logo that may or may not hit the corner.
+  - And more: a train that carries your message, giant scrolling letters, music bars, a tree that blossoms, and glowing jellyfish.
+  - Five new rare ones: a door in the rain, a black hole, a face with something to say, a dragon, and a phone call. It's for you.
+- Your own messages turn up in the new events too.
+
 ## 1.8.0
 - New wallpaper, Noah's Ark: the ark cut open so you can see everybody aboard, two of each, riding the waves.
   - Ten cabins on three decks, 30 kinds of animals and a different passenger list each time. Noah, his wife and his son feed them, pat them and climb up and down the ladder.

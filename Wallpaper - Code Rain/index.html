@@ -7,7 +7,7 @@
 {
  "about": "Settings panel for the Backgrounds app. Each param is one #key=value option of this page.",
  "name": "Code Rain",
- "description": "Falling code with a mind of its own: messages, ASCII pictures, games, and sometimes it falls up.",
+ "description": "Falling code with a mind of its own: messages, ASCII pictures, games, little stories, and sometimes it falls up.",
  "mouse": "The rain bends gently around the pointer, and characters light up as it passes. Click for a ripple.",
  "params": [
   {"key": "color", "label": "Color", "type": "select", "default": "green", "options": [["green", "Phosphor green"], ["amber", "Amber terminal"], ["ice", "Ice blue"], ["red", "Red alert"], ["violet", "Violet"], ["mono", "White"], ["rainbow", "Rainbow"], ["cycle", "Changes slowly"], ["custom", "Your own color..."]]},
@@ -24,7 +24,7 @@
   {"key": "glow", "label": "Glow", "type": "range", "min": 0, "max": 2, "step": 0.1, "default": 1},
   {"key": "bright", "label": "Brightness", "type": "range", "min": 0.3, "max": 1.3, "step": 0.05, "default": 1, "help": "Turn down for a calmer desktop behind your icons."},
   {"key": "scanlines", "label": "Old monitor lines", "type": "toggle", "default": false},
-  {"key": "event", "label": "Repeat one event", "type": "select", "group": "testing", "default": "", "options": [["", "Off (normal)"], ["message", "message"], ["bigword", "bigword"], ["falling", "falling"], ["bubbles", "bubbles"], ["ascii", "ascii"], ["picture", "picture"], ["rise", "rise"], ["rewind", "rewind"], ["freeze", "freeze"], ["shape", "shape"], ["rabbit", "rabbit"], ["umbrella", "umbrella"], ["clock", "clock"], ["snake", "snake"], ["blocks", "blocks"], ["invaders", "invaders"], ["flood", "flood"], ["fireworks", "fireworks"], ["dejavu", "dejavu (rare)"], ["terminal", "terminal (rare)"], ["tunnel", "tunnel (rare)"], ["whale", "whale (rare)"], ["spectrum", "spectrum (rare)"], ["eyes", "eyes (rare)"], ["all", "All, one after another"]]},
+  {"key": "event", "label": "Repeat one event", "type": "select", "group": "testing", "default": "", "options": [["", "Off (normal)"], ["message", "message"], ["bigword", "bigword"], ["falling", "falling"], ["bubbles", "bubbles"], ["ascii", "ascii"], ["picture", "picture"], ["rise", "rise"], ["rewind", "rewind"], ["freeze", "freeze"], ["shape", "shape"], ["rabbit", "rabbit"], ["umbrella", "umbrella"], ["clock", "clock"], ["snake", "snake"], ["blocks", "blocks"], ["invaders", "invaders"], ["flood", "flood"], ["fireworks", "fireworks"], ["marquee", "marquee"], ["popups", "popups"], ["loading", "loading"], ["bug", "bug"], ["chomp", "chomp"], ["breakout", "breakout"], ["life", "life"], ["lightning", "lightning"], ["wind", "wind"], ["snow", "snow"], ["fire", "fire"], ["lighthouse", "lighthouse"], ["bounce", "bounce"], ["equalizer", "equalizer"], ["tree", "tree"], ["train", "train"], ["ducks", "ducks"], ["tap", "tap"], ["rocket", "rocket"], ["ufo", "ufo"], ["jellyfish", "jellyfish"], ["dejavu", "dejavu (rare)"], ["terminal", "terminal (rare)"], ["tunnel", "tunnel (rare)"], ["whale", "whale (rare)"], ["spectrum", "spectrum (rare)"], ["eyes", "eyes (rare)"], ["door", "door (rare)"], ["blackhole", "blackhole (rare)"], ["face", "face (rare)"], ["dragon", "dragon (rare)"], ["phone", "phone (rare)"], ["all", "All, one after another"]]},
   {"key": "speed", "label": "Time speed", "type": "range", "min": 0.25, "max": 10, "step": 0.25, "default": 1, "group": "testing", "help": "Runs time faster (for testing)."},
   {"key": "debug", "label": "Debug overlay", "type": "toggle", "default": false, "group": "testing"}
  ]
@@ -55,7 +55,10 @@
      #debug             show the current event name
      #mouse             follow the pointer in a browser (in the app: Settings, General, "React to the mouse")
    Events: message bigword falling bubbles ascii picture rise rewind freeze shape rabbit umbrella clock snake
-           blocks invaders flood fireworks | rare: dejavu terminal tunnel whale spectrum eyes
+           blocks invaders flood fireworks
+           marquee popups loading bug chomp breakout life lightning wind snow fire lighthouse
+           bounce equalizer tree train ducks tap rocket ufo jellyfish
+           rare: dejavu terminal tunnel whale spectrum eyes door blackhole face dragon phone
    How it works: the simulation is a grid of cells (glyph + colour) on the CPU, uploaded as one tiny texture per
    layer; a shader draws the glyphs from an atlas. Events draw into an overlay grid every frame (put / mask).
    ===================================================================== */
@@ -220,7 +223,7 @@ function buildAtlas(cw, ch) {      // each glyph drawn at its exact size in devi
 }
 
 // ---------------------------------------------------------------- rain
-const world = { t: 0, flow: 1, dir: 1, tint: 0, rainGain: 1, hush: 1, hushNow: 1, ripples: [], tintFn: null, shake: 0 };
+const world = { t: 0, flow: 1, dir: 1, tint: 0, rainGain: 1, hush: 1, hushNow: 1, ripples: [], tintFn: null, shake: 0, dry: false, slant: 0, lit: null };
 class Rain {
   constructor(cols, rows, far) {
     this.cols = cols; this.rows = rows; this.far = far; const n = cols * rows;
@@ -239,7 +242,7 @@ class Rain {
     const { cols, rows, L, T, G } = this;
     L.fill(0);
     for (const d of this.drops) {
-      if (d.wait > 0) { d.wait -= dt; if (d.wait > 0) continue; this.drop(d); }
+      if (d.wait > 0) { if (world.dry) continue; d.wait -= dt; if (d.wait > 0) continue; this.drop(d); }
       d.y += d.v * dt * world.flow * FALL;
       if (d.y - d.len > rows) { d.wait = rand(0.05, 2.2); continue; }
       if (d.y < -2 && world.flow < 0) { d.y = rows + d.len - 1; d.x = randi(0, cols - 1); }     // rewinding
@@ -280,21 +283,22 @@ function compose(rain, dt) {
   if (!isFar) for (let i = 0; i < D.length; i++) D[i] += (DT[i] - D[i]) * ease;
   const RR = 4.5 * R / 50;
   for (let r = 0, o = 0; r < rows; r++) {
-    const s = isFar ? 0 : shift[r];
+    const s = isFar ? 0 : shift[r], lit = world.lit, lean = Math.round(world.slant * r / rows * R / ASPECT * (isFar ? cols / C : 1));      // wind: lower rows are blown further along
     // near the pointer each row is pushed aside: `half` = how wide, `gap` = the opening (in rows)
     const u = isFar || part < 0.02 ? 1 : Math.abs(r + 0.5 - mouse.y) / RR, half = u < 1 ? RR * Math.sqrt(1 - u * u) : 0, gap = half * 0.28 * part;
     for (let c = 0; c < cols; c++, o += 4) {
       let cc = c - s; if (cc < 0) cc += cols; else if (cc >= cols) cc -= cols;
       const i = r * cols + cc;
-      let l = L[i] * gain, t = T[i], g = G[i];
+      const w = lean ? r * cols + (((cc - lean) % cols) + cols) % cols : i;
+      let l = L[w] * gain, t = T[w], g = G[w];
       if (half) {
         const dx = (cc + 0.5 - mouse.x) * ASPECT, a = Math.abs(dx);
         if (a < gap) l = 0;
         else if (a < half) { const j = r * cols + clamp(Math.floor(mouse.x + Math.sign(dx) * (a - gap) / (1 - gap / half) / ASPECT), 0, cols - 1); l = L[j] * gain * (1 + 0.2 * part * (1 - a / half)); t = T[j]; g = G[j]; }
       }
-      if (isFar) { const k = Math.min(R - 1, Math.floor(r / rows * R)) * C + Math.min(C - 1, Math.floor(c / cols * C)); l = Math.min(0.9, l) * 0.5 * (1 - D[k]); }
+      if (isFar) { const k = Math.min(R - 1, Math.floor(r / rows * R)) * C + Math.min(C - 1, Math.floor(c / cols * C)); l = Math.min(0.9, l) * 0.5 * (1 - D[k]); if (lit) l *= lit[k]; }
       else {
-        l *= 1 - D[i];
+        l *= 1 - D[i]; if (lit) l *= lit[i];
         if (heat[i] > 0.02) l += heat[i] * (0.7 + l * 0.4);         // a short, thin sparkle
         for (const p of rip) { const dx = (cc - p.x) * ASPECT, dy = r - p.y, q = Math.sqrt(dx * dx + dy * dy) - p.r; if (q > -p.w && q < 1) l += p.a * (1 + q / p.w) * (0.35 + l); }
         if (OL[i] > 0 && OL[i] >= l * 0.8) { l = OL[i]; t = OT[i]; g = OG[i]; }
@@ -439,6 +443,19 @@ function stepBits(dt) {
   for (const b of bits) { b.life -= dt; b.vy += b.grav * dt; b.x += b.vx * dt; b.y += b.vy * dt; const l = b.l * Math.min(1, b.life / b.max * 1.6); put(b.x, b.y, chance(0.1) ? rg() : b.g, l, b.tint); if (b.trail) { put(b.x - b.vx * 0.06, b.y - b.vy * 0.06, b.g, l * 0.55, b.tint); put(b.x - b.vx * 0.12, b.y - b.vy * 0.12, '.', l * 0.35, b.tint); } }
   bits = bits.filter(b => b.life > 0 && b.y < R + 2);
 }
+// Solid things: a lit surface made of whatever characters are there, opaque characters, opaque ASCII art, little people.
+function lum(x, y, l, tint = 0) { x = Math.round(x); y = Math.round(y); if (x < 0 || y < 0 || x >= C || y >= R) return; const i = y * C + x; DT[i] = 0.97; OL[i] = 0; put(x, y, near.G[i], Math.max(0.03, l), tint); }
+function paint(x, y, ch, l = 1, tint = 0) { x = Math.round(x); y = Math.round(y); if (x < 0 || y < 0 || x >= C || y >= R) return; const i = y * C + x; DT[i] = 1; OL[i] = 0; if (ch !== ' ') put(x, y, ch, l, tint); }
+function stamp(x, y, lines, l = 1, tint = 0) { if (tint && tint !== TINT.white) l = Math.min(l, 1); x = Math.round(x); y = Math.round(y); lines.forEach((s, j) => { const a = s.search(/\S/), b = s.trimEnd().length; if (a >= 0) { mask(x + a - 1, y + j, b - a + 2, 1, 0.95); for (let i = a; i < b; i++) paint(x + i, y + j, s[i], l, tint); } }); }
+const MAN = { stand: [' o ', '/|\\', '/ \\'], w0: [' o ', '/|\\', ' |\\'], w1: [' o ', '/|\\', '/| '], w2: [' o ', '/|\\', '/ \\'], up: ['\\o/', ' | ', '/ \\'], wave0: [' o/', '/| ', '/ \\'], wave1: [' o_', '/| ', '/ \\'], sit: [' o ', '/|_', ' ^ \\'], shrug: ['_o_', ' | ', '/ \\'], hold: [' o ', '/|-', '/ \\'] };
+const man = (x, feet, pose, tint = TINT.white, l = 1.25) => stamp(x - 1, feet - 2, MAN[pose] || MAN.stand, l, tint);
+const step3 = t => ['w0', 'w2', 'w1', 'w2'][Math.floor(t) % 4];
+const mirror = lines => lines.map(s => [...s].reverse().map(c => ({ '(': ')', ')': '(', '<': '>', '>': '<', '/': '\\', '\\': '/' })[c] || c).join(''));
+// a line of speech: x is where it starts, or with `left` where it ends (the speaker stands to the right of it)
+function say(x, y, s, tint = TINT.white, left = false) { const w = s.length + 4; x = clamp(Math.round(left ? x - w : x), 1, Math.max(1, C - w - 1)); y = Math.max(1, Math.round(y)); mask(x - 1, y - 1, w + 2, 3, 1); paint(left ? x + s.length + 1 : x, y, left ? '>' : '<', 0.9, tint); for (let i = 0; i < s.length; i++) paint(x + (left ? 0 : 2) + i, y, s[i], 1.25, tint); }
+function puff(x, y, n, tint, v = 10, grav = 0, set = null) { for (let i = 0; i < n; i++) { const a = rand(0, 6.283), q = rand(0.3, 1) * v * R / 50; bit(x, y, Math.cos(a) * q / ASPECT, Math.sin(a) * q, rand(0.5, 1.3), set ? pick(set) : rg(), rand(0.8, 1.35), tint, grav); } }
+function floorLine(k = 1, ch = '-') { for (let x = 0; x < C; x++) put(x, GR + 1, hash(x) > 0.85 ? '.' : ch, 0.45 * k, 0); }
+const light = () => { if (!world.lit || world.lit.length !== C * R) world.lit = new Float32Array(C * R).fill(1); return world.lit; };     // brightness of the rain, cell by cell
 const ease = (from, to, s, f) => (function* () { for (let t = 0; t < s; t += yield) f(from + (to - from) * smooth(0, s, t)); f(to); })();
 const spot = (w, h) => [Math.round(rand(0.18, 0.82) * Math.max(0, C - w)), Math.round(rand(0.15, 0.75) * Math.max(0, R - h))];
 
@@ -875,6 +892,421 @@ function* eyes() {                 // it looks back
   }
 }
 
+// ---------------------------------------------------------------- EVENTS: more words
+function* marquee() {              // huge letters roll by on a wave
+  const s = upper(phrase(28)), pic = bigText(s, Math.max(8, R * 0.34)), y0 = (R - pic.h) * 0.45, rainbow = !WORDS && chance(0.5), tint = wordTint(0, TINT.white), cols = Array.from({ length: pic.w }, () => []);
+  for (const c of pic.cells) cols[c.x] && cols[c.x].push([c.y, rg(), rand(0.85, 1.15)]);
+  for (let x = C + 2, t = 0; x > -pic.w - 2;) {
+    const dt = yield; t += dt; x -= dt * 30 * C / 110;
+    for (let X = 0; X < C; X++) {
+      const col = cols[Math.round(X - x)]; if (!col || !col.length) continue;
+      const y = Math.round(y0 + Math.sin(X * 0.055 + t * 1.8) * R * 0.09), T = rainbow ? hueTint((X - x) / 150) : tint;
+      for (const q of col) { if (chance(0.008)) q[1] = rg(); mask(X - 1, y + q[0] - 1, 3, 3, 0.95); put(X, y + q[0], q[1], q[2], T); }
+    }
+  }
+}
+// ---------------------------------------------------------------- EVENTS: computer trouble
+const DIALOGS = [['Reality.exe', 'Reality is not responding.', 'OK', 'Wait'], ['Rain', 'Are you sure you want to get wet?', 'Yes', 'Also yes'], ['Update', 'Your weekend is ready to install.', 'Now', 'Tonight'], ['Warning', 'This desktop is being watched by a cat.', 'Pet', 'Ignore'], ['Low battery', 'You are at 14%. Please find a snack.', 'OK', 'Nap'], ['Helper', 'It looks like you are staring at the rain.', 'Yes', 'Shh'], ['Printer', 'PC LOAD LETTER', 'What?', 'OK'], ['Error', 'Something went right.', 'OK', 'Suspicious']];
+const POINTER = ['#', '##', '###', '####', '#####', '######', '####', '# ##', '  ##'];
+function* popups() {               // dialog boxes, and then rather a lot of them
+  const list = shuffle([...DIALOGS]), wins = []; let cx = C * 0.8, cy = R * 0.85, press = 0;
+  const make = (d, x, y) => { const text = MINE.length && chance(ONLY ? 1 : 0.35) ? phrase(Math.max(12, Math.floor(C * 0.6))) : d[1], w = Math.max(text.length + 4, 30); return { d, text, w, h: 7, x: Math.round(x === undefined ? rand(0.12, 0.88) * Math.max(0, C - w) : x), y: Math.round(y === undefined ? rand(0.14, 0.6) * R : y), t: 0 }; };
+  const draw = dt => {
+    for (const q of wins) {
+      q.t += dt; const { x, y, w, h, d } = q, open = Math.min(1, q.t * 7), rows = Math.ceil(h * open), top = y + Math.floor((h - rows) / 2), I = w - 2, b1 = `[ ${d[2]} ]`, b2 = `[ ${d[3]} ]`, gapw = Math.floor((I - b1.length - b2.length) / 3);
+      q.bx = x + 1 + gapw + b1.length / 2; q.by = y + 5;
+      const L = ['.' + '-'.repeat(I) + '.', '| ' + d[0].padEnd(I - 5) + '[x] |', '|' + '='.repeat(I) + '|', '| ' + q.text.padEnd(I - 1) + '|', '|' + ' '.repeat(I) + '|', '|' + (' '.repeat(gapw) + b1 + ' '.repeat(gapw) + b2).padEnd(I) + '|', "'" + '-'.repeat(I) + "'"];
+      mask(x - 1, y - 1, w + 2, h + 2, open);
+      for (let j = 0; j < rows; j++) { const s = L[rows < h ? (j === 0 ? 0 : j === rows - 1 ? 6 : 4) : j]; for (let i = 0; i < s.length; i++) paint(x + i, top + j, s[i], j === 1 ? 1.25 : j === 3 ? 1.15 : 0.75, j === 1 || j === 3 ? TINT.white : 0); }
+      if (rows === h) { if (q === wins[wins.length - 1] && press > 0 && !q.all) for (let i = 0; i < b1.length; i++) paint(x + 1 + gapw + i, y + 5, b1[i], 1.5, TINT.gold); }
+    }
+    press -= dt; POINTER.forEach((s, j) => { for (let i = 0; i < s.length; i++) if (s[i] !== ' ') paint(cx + i, cy + j, '\u2588', press > 0 ? 1.5 : 1.1, TINT.white); });
+  };
+  function* glide(x, y, s) { const a = cx, b = cy; for (let t = 0; t < s;) { const dt = yield; t += dt; const k = smooth(0, s, t); cx = a + (x - a) * k; cy = b + (y - b) * k + Math.sin(k * 3.14) * 2; draw(dt); } }
+  function* idle(s) { for (let t = 0; t < s;) { const dt = yield; t += dt; draw(dt); } }
+  const burst = q => { for (let i = 0; i < q.w; i += 1) for (const j of [0, 3, 6]) if (chance(0.6)) bit(q.x + i, q.y + j, rand(-6, 6), rand(-7, 2), rand(0.6, 1.4), pick(['-', '|', '=', rg()]), 0.95, 0, 26); };
+  yield* idle(0.6); wins.push(make(list.pop(), C * 0.5 - 20, R * 0.32)); yield* idle(1.8);
+  for (let n = 0; n < 3; n++) { const q = wins[wins.length - 1]; yield* glide(q.bx, q.by, 0.9); press = 0.25; yield* idle(0.25); burst(q); wins.pop(); yield* idle(0.35); if (n < 2) { wins.push(make(list.pop())); yield* idle(1.5); } }
+  const d = list.pop(), many = clamp(Math.floor(C / 6), 6, 16);                                          // the avalanche
+  for (let i = 0; i < many; i++) { const k = i / many; wins.push(make(d, C * (0.04 + k * 0.5), 2 + k * (R * 0.55))); yield* idle(0.09); }
+  yield* idle(1); for (let i = 0; i < 3; i++) yield* glide(rand(0.2, 0.7) * C, rand(0.2, 0.7) * R, 0.35);
+  const last = make(['Too many windows', 'Close everything?', 'Please', 'No'], C / 2 - 16, R * 0.4); last.text = 'Close everything?'; wins.push(last); yield* idle(1.3); yield* glide(last.bx, last.by, 0.8); press = 0.3; yield* idle(0.3);
+  while (wins.length) { burst(wins.pop()); yield* idle(0.06); } yield* glide(cx + 10, R + 4, 0.9);
+}
+function* loading() {              // downloads more rain
+  const w = clamp(Math.round(C * 0.5), 20, 60), x = Math.round((C - w) / 2), y = Math.round(R * 0.42), notes = shuffle(['Asking the sky nicely', 'Untangling clouds', 'Counting droplets', 'Moistening pixels', 'Rounding up puddles', 'Reticulating drizzle', 'Teaching water to fall']); let p = 0, note = notes[0], k = 0;
+  const draw = dt => { k = Math.min(1, k + dt); mask(x - 4, y - 4, w + 8, 9, k); const title = 'Downloading more rain', n = Math.round(p / 100 * (w - 2)), pc = Math.floor(p) + '%';
+    text(x, y - 2, title, 1.2 * k, TINT.white); text(x + w - pc.length, y - 2, pc, 1.2 * k, TINT.gold); put(x, y, '[', 0.9 * k, 0); put(x + w - 1, y, ']', 0.9 * k, 0);
+    for (let i = 0; i < w - 2; i++) put(x + 1 + i, y, i < n ? '#' : '.', (i < n ? 1 + 0.35 * Math.max(0, 1 - Math.abs(((world.t * 26) % (w + 20)) - i) / 4) : 0.35) * k, i < n ? TINT.gold : 0); text(x, y + 2, note + '.'.repeat(1 + Math.floor(world.t * 2.5) % 3), 0.85 * k, 0); };
+  function* go(to, s, n) { const a = p; if (n) note = n; for (let t = 0; t < s;) { const dt = yield; t += dt; p = a + (to - a) * smooth(0, s, t); draw(dt); } }
+  world.hush = 0.75; world.dry = true; yield* go(0, 1.6);
+  yield* go(18, 1.6); yield* go(23, 1.5, notes[1]); yield* go(61, 0.8, notes[2]); yield* go(64, 1.6); yield* go(99, 1.7, notes[3]); yield* go(99, 3.6, 'Almost there'); yield* go(97, 0.4, 'Oops'); yield* go(97, 1.1); yield* go(99, 1, 'Nobody saw that'); yield* go(99, 1.6); yield* go(100, 0.2, 'Done'); yield* go(100, 0.9);
+  for (let i = 0; i < w; i++) for (let j = 0; j < 2; j++) bit(x + i, y, rand(-14, 14), rand(-16, 2), rand(0.8, 1.8), pick(['#', rg()]), 1.3, TINT.gold, 24);
+  bang(C / 2, y, 0.9, 40, 7); world.dry = false; world.hush = 1; world.flow = 3.2; world.rainGain = 1.25; yield* wait(5); yield* ease(3.2, 1, 3, v => { world.flow = v; world.rainGain = 1 + (v - 1) * 0.1; });
+}
+const BUG0 = ['    \\  |  /   \\/ ', '  .-\'""|""\'-.(o)', ' (  @  |  @  >  =<', '  \'-.__|__.-\'(o)', '    /  |  \\   /\\ '], BUG1 = ['    /  |  \\   || ', ...BUG0.slice(1, 4), '    \\  |  /   || '], BUG = [BUG0, BUG1], BUGL = BUG.map(mirror);
+function* bug() {                  // eats the code, gets fixed, and you know how that goes
+  const eaten = new Float32Array(C * R), T = 13, y0 = R * 0.42; let t = 0, x = -9, y = y0, d = 1, heal = 0;
+  const holes = dt => { for (let i = 0; i < eaten.length; i++) if (eaten[i] > 0) { if (eaten[i] > DT[i]) DT[i] = Math.min(1, eaten[i]); if (heal) eaten[i] -= dt * heal * (0.5 + hash(i)); } };
+  const munch = (px, py) => { for (let j = -4; j <= 4; j++) for (let i = -6; i <= 6; i++) { const X = Math.round(px + i), Y = Math.round(py + j), k = Y * C + X; if (X < 0 || Y < 0 || X >= C || Y >= R || Math.hypot(i * ASPECT, j) > 3 + hash(k) * 0.8) continue; if (eaten[k] < 0.5 && chance(0.12)) bit(X, Y, rand(-9, 9), rand(-9, 0), 0.6, rg(), 0.9, 0, 26); eaten[k] = 1; } };
+  while (t < T) {
+    const dt = yield; t += dt; x += d * dt * C * 0.24; y += Math.sin(t * 2.1) * dt * 13 * R / 50 + (t % 5 > 4 ? dt * 6 : 0);
+    if (x > C * 0.9) d = -1; if (x < C * 0.08 && t > 2) d = 1; y = clamp(y, 5, GR - 5);
+    munch(x + d * 8, y); holes(dt); stamp(x - 9, y - 2, (d > 0 ? BUG : BUGL)[Math.floor(t * 9) % 2], 1.3, TINT.red); if (t % 4 < 1) say(x + d * 6, y - 5, 'crunch', TINT.red, d < 0);
+  }
+  for (let s = 0; s < 2.2;) { const dt = yield; s += dt; holes(dt); stamp(x - 9, y - 2, (d > 0 ? BUG : BUGL)[0], 1.3, TINT.red); const r = 19 - 9 * smooth(0, 1.2, s), q = s > 1.3 && s % 0.3 < 0.15 ? 1.5 : 1; for (const a of [-1, 1]) for (const b of [-1, 1]) { const X = x + a * r / ASPECT * 0.8, Y = y + b * r * 0.5; for (let i = 0; i < 4; i++) paint(X - a * i, Y, '-', q, TINT.white); for (let j = 0; j < 2; j++) paint(X, Y - b * (j + 1), '|', q, TINT.white); } }
+  puff(x, y, 70, TINT.red, 16, 16, ['*', '#', '@', '/', '\\']); bang(x, y, 0.9, 26, 5);
+  const m = (s, j, tint) => { mask(C / 2 - s.length / 2 - 3, R * 0.4 + j - 1, s.length + 6, 3, 1); for (let i = 0; i < s.length; i++) if (s[i] !== ' ') paint(C / 2 - s.length / 2 + i, R * 0.4 + j, s[i], 1.3, tint); };
+  for (let s = 0; s < 7.5;) { const dt = yield; s += dt; heal = 0.5; holes(dt); if (s > 0.8) m('1 bug fixed.', 0, TINT.white); if (s > 3) m('2 new bugs found.', 3, TINT.red);
+    if (s > 3.6) for (const k of [-1, 1]) { const X = C / 2 + k * (4 + (s - 3.6) * C * 0.17), f = Math.floor(s * 12) % 2, Y = R * 0.4 + 9 + Math.sin(s * 7 + k); if (k > 0) stamp(X, Y, BUG[f], 1.3, TINT.red); else stamp(X - 18, Y, BUGL[f], 1.3, TINT.red); } }
+}
+// ---------------------------------------------------------------- EVENTS: more games
+function* chomp() {                // a hungry circle, a row of letters, and three ghosts
+  const r = clamp(R * 0.13, 3, 9), cy = Math.round(R * 0.45), rw = r / ASPECT, s = phrase(Math.max(4, Math.floor(C / 6))).replace(/ /g, '\0'), x0 = C * 0.12, gapx = (C * 0.76) / Math.max(1, s.length), let0 = [...s].map((ch, i) => ({ ch, x: x0 + i * gapx, on: ch !== '\0' })), pill = C * 0.93;
+  let x = -rw * 2, d = 1, t = 0, k = 0, blue = 0, eatenN = 0, stop = 0; const gs = [0, 1, 2].map(i => ({ x: -rw * (6 + i * 2.7), tint: [TINT.red, TINT.pink, TINT.cyan][i], on: true, pop: 0 }));
+  const body = () => { const open = 0.08 + 0.6 * Math.abs(Math.sin(t * 9)); for (let j = -Math.ceil(r); j <= r; j++) for (let i = -Math.ceil(rw); i <= rw; i++) { const u = i * ASPECT / r, v = j / r, q = Math.hypot(u, v); if (q > 1 || Math.abs(Math.atan2(v, u * d)) < open) continue; const eye = Math.hypot(u - 0.12 * d, v + 0.5) < 0.16; lum(x + i, cy + j, eye ? 0.03 : 0.75 + 0.5 * (1 - q) + 0.2 * (-v), TINT.gold); } };
+  const ghost = g => { for (let j = -Math.ceil(r); j <= r; j++) for (let i = -Math.ceil(rw * 0.9); i <= rw * 0.9; i++) { const u = i * ASPECT / r / 0.9, v = j / r; if (v < 0 ? Math.hypot(u, v) > 1 : v > 0.82 + 0.2 * Math.sin(u * 9 + t * 9)) continue; const ex = Math.abs(u) - 0.4, white = Math.hypot(ex, (v + 0.2) * 0.8) < 0.27, pupil = Math.hypot(ex - (u > 0 ? 1 : -1) * (blue ? 0 : 0.1 * d), (v + 0.18) * 0.8) < 0.12, mouth = blue && v > 0.2 && v < 0.42 && Math.abs(v - 0.31 - 0.07 * Math.sin(u * 16)) < 0.08; lum(g.x + i, cy + j, blue ? (white || mouth ? 1.3 : 0.5) : pupil ? 0.05 : white ? 1.45 : 0.85 - 0.15 * v, blue ? (white || mouth ? TINT.white : blue < 1.6 && Math.floor(t * 6) % 2 ? TINT.white : TINT.blue) : white ? TINT.white : g.tint); } };
+  while (k > 0 || t < 1) {
+    const dt = yield; t += dt; const leaving = d < 0 && x < -rw * 3; k = clamp(k + (leaving ? -dt : dt), 0, 1);
+    mask(0, cy - r - 2, C, r * 2 + 5, 0.93 * k); for (let i = 0; i < C; i++) { put(i, cy - r - 3, '=', 0.55 * k, TINT.blue); put(i, cy + r + 3, '=', 0.55 * k, TINT.blue); }
+    if (stop > 0) stop -= dt; else x += d * dt * C * 0.105 * (d < 0 ? 1.45 : 1);
+    for (const l of let0) if (l.on) { if (d > 0 && l.x < x + rw * 0.3) { l.on = false; puff(l.x, cy, 6, TINT.white, 8, 14); } else put(l.x, cy, l.ch, 1.25 * k, TINT.white); }
+    if (d > 0 && x < pill - rw * 0.3) { if (t % 0.5 < 0.32) for (let j = -1; j <= 1; j++) for (let i = -1; i <= 1; i++) paint(pill + i, cy + j, 'O', 1.4 * k, TINT.gold); } else if (d > 0) { d = -1; blue = 9; bang(x, cy, 0.8, 30, 6); stop = 0.35; }
+    if (blue) blue = Math.max(0.01, blue - dt);
+    for (const g of gs) { if (!g.on) { if ((g.pop -= dt) > 0) { mask(g.x - 3, cy - 2, 8, 4, 1); text(g.x - 1, cy - (1.2 - g.pop) * 5, String(200 * 2 ** (g.n - 1)), 1.4, TINT.cyan); } continue; } g.x += (d > 0 ? 1 : stop > 0 ? 0 : -1) * dt * C * (d > 0 ? 0.105 : 0.07); if (d < 0 && Math.abs(g.x - x) < rw * 1.1) { g.on = false; g.n = ++eatenN; g.pop = 1.2; stop = 0.45; puff(g.x, cy, 45, TINT.blue, 14); bang(g.x, cy, 0.5, 24, 4); } else ghost(g); }
+    if (!leaving) body();
+  }
+}
+function* breakout() {             // knocks a word to pieces
+  world.hush = 0.5; const s = upper(MINE.length ? phrase(12) : pick(SHORT)); let pic = bigText(s, R * 0.32); if (pic.w > C * 0.86) pic = bigText(s, Math.max(5, R * 0.32 * C * 0.86 / pic.w));
+  const x0 = Math.round((C - pic.w) / 2), y0 = Math.round(R * 0.13), left = new Map(), tints = [TINT.red, TINT.gold, TINT.green, TINT.cyan, TINT.pink], total = pic.cells.length; for (const c of pic.cells) left.set((y0 + c.y) * C + x0 + c.x, { ch: rg(), tint: tints[Math.min(4, Math.floor(c.y / pic.h * 5))], d: rand(0, 1.2) });
+  const V = R * 0.72; let px = C / 2, t = 0, balls = [], fell = 0; const serve = () => balls.push({ x: px, y: GR - 3, a: rand(-2.3, -0.85) });
+  for (; t < 1.8; t += yield) for (const [i, c] of left) if (t > c.d) { put(i % C, Math.floor(i / C), t < c.d + 0.3 ? rg() : c.ch, 0.95 + Math.max(0, 0.4 - (t - c.d)), c.tint); mask(i % C - 1, Math.floor(i / C), 3, 1, 0.95); }
+  serve(); let score = 0;
+  while (left.size > total * 0.05 && t < 42) {
+    const dt = yield; t += dt; if (t > 6 && balls.length < 2 && fell < 1) { serve(); fell = 1; } if (t > 11 && balls.length < 4 && fell < 2) { serve(); serve(); fell = 2; } if (!balls.length) serve();
+    for (const [i, c] of left) { const X = i % C, Y = Math.floor(i / C); DT[i] = 0.97; put(X, Y, c.ch, 0.9, c.tint); }
+    const low = balls.reduce((a, b) => (Math.sin(b.a) > 0 && b.y > (a ? a.y : 0) ? b : a), null), goal = low ? low.x : C / 2; px = clamp(px + clamp(goal - px, -dt * C * 0.9, dt * C * 0.9), 7, C - 7);
+    for (const b of balls) for (let n = 0; n < 3; n++) {
+      const q = dt * V * (1 + t * 0.012) / 3; b.x += Math.cos(b.a) * q / ASPECT; b.y += Math.sin(b.a) * q;
+      if (b.x < 1 || b.x > C - 2) { b.a = Math.PI - b.a; b.x = clamp(b.x, 1, C - 2); } if (b.y < 1) { b.a = -b.a; b.y = 1; }
+      if (b.y > GR - 2 && Math.sin(b.a) > 0) { b.a = -Math.PI / 2 + clamp((b.x - px) / 8, -1, 1) * 0.9 + rand(-0.35, 0.35); b.y = GR - 2; puff(b.x, b.y, 4, TINT.white, 6); }
+      if (left.has(Math.round(b.y) * C + Math.round(b.x))) { for (let j = -3; j <= 3; j++) for (let i = -5; i <= 5; i++) { if (Math.hypot(i * ASPECT, j) > 2.7) continue; const X = Math.round(b.x) + i, k = (Math.round(b.y) + j) * C + X, c = left.get(k); if (!c || X < 0 || X >= C) continue; left.delete(k); score += 10; if (chance(0.6)) bit(X, Math.round(b.y) + j, rand(-10, 10), rand(-7, 5), rand(0.6, 1.3), c.ch, 1.1, c.tint, 24); } b.a = -b.a + rand(-0.25, 0.25); if (Math.abs(Math.sin(b.a)) < 0.35) b.a += 0.5 * Math.sign(Math.sin(b.a) || 1); }
+    }
+    for (const b of balls) { mask(b.x - 2, b.y - 1, 5, 3, 0.9); for (let k = 5; k > 0; k--) put(b.x - Math.cos(b.a) * k * 0.9 / ASPECT, b.y - Math.sin(b.a) * k * 0.9, k > 3 ? '.' : 'o', 0.8 - k * 0.12, TINT.white); paint(b.x, b.y, 'O', 1.5, TINT.white); }
+    mask(px - 9, GR - 2, 19, 4, 0.95); text(px - 7, GR - 1, '<=============>', 1.3, TINT.white); mask(2, 1, 14, 3, 1); text(3, 2, 'SCORE ' + String(score).padStart(5, '0'), 1.1, TINT.white);
+  }
+  for (const [i, c] of left) bit(i % C, Math.floor(i / C), rand(-6, 6), rand(-10, 0), rand(1, 2), c.ch, 1.1, c.tint, 22); for (const b of balls) puff(b.x, b.y, 30, TINT.gold, 14, 10); bang(C / 2, R * 0.3, 0.9, 34, 6); yield* wait(2.5);
+}
+function* life() {                 // a word turns into Conway's Game of Life
+  world.hush = 0.3; const gw = Math.floor(C / 2), gh = R, s = upper(MINE.length ? phrase(12) : pick(SHORT)); let pic = bigText(s, R * 0.34); if (pic.w > C * 0.84) pic = bigText(s, Math.max(5, R * 0.34 * C * 0.84 / pic.w));
+  let A = new Uint8Array(gw * gh); const trail = new Float32Array(gw * gh), age = new Float32Array(gw * gh), x0 = Math.round((C - pic.w) / 2), y0 = Math.round((R - pic.h) * 0.45); for (const c of pic.cells) A[Math.min(gh - 1, y0 + c.y) * gw + clamp((x0 + c.x) >> 1, 0, gw - 1)] = 1;
+  const T = 31, start = 3; let acc = 0, gen = 0, k = 0;
+  for (let t = 0; t < T;) {
+    const dt = yield; t += dt; k = smooth(0, 1.4, t) * (1 - smooth(T - 2.5, T, t)); acc += dt * (t < start ? 0 : 5 + 7 * smooth(start, start + 4, t));
+    while (acc > 1) { acc--; gen++; const B = new Uint8Array(gw * gh); for (let y = 0; y < gh; y++) { const u = ((y + gh - 1) % gh) * gw, m = y * gw, d = ((y + 1) % gh) * gw; for (let x = 0; x < gw; x++) { const l = (x + gw - 1) % gw, r = (x + 1) % gw, n = A[u + l] + A[u + x] + A[u + r] + A[m + l] + A[m + r] + A[d + l] + A[d + x] + A[d + r]; B[m + x] = n === 3 || (n === 2 && A[m + x]) ? 1 : 0; } } for (let i = 0; i < B.length; i++) age[i] = B[i] ? (A[i] ? age[i] + 1 : 0) : 0; A = B;
+      if (gen % 22 === 0) { const gx = randi(4, gw - 8), gy = randi(2, gh - 6), f = chance(0.5); for (const [a, b] of [[1, 0], [2, 1], [0, 2], [1, 2], [2, 2]]) A[(gy + b) * gw + gx + (f ? 2 - a : a)] = 1; } }
+    for (let y = 0; y < gh; y++) for (let x = 0; x < gw; x++) { const i = y * gw + x; trail[i] = A[i] ? 1 : trail[i] * Math.exp(-dt * 2.6); if (trail[i] < 0.05) continue; const l = (A[i] ? (t < start ? 1.1 : age[i] < 2 ? 1.35 : 0.8) : trail[i] * 0.4) * k, T2 = A[i] ? (age[i] < 2 && t > start ? TINT.white : 0) : TINT.blue; DT[y * C + x * 2] = DT[y * C + Math.min(C - 1, x * 2 + 1)] = 0.95 * k; put(x * 2, y, near.G[y * C + x * 2], l, T2); put(x * 2 + 1, y, near.G[y * C + Math.min(C - 1, x * 2 + 1)], l, T2); }
+    if (t > start) { const q = 'GENERATION ' + gen; mask(2, GR - 1, q.length + 4, 3, k); text(4, GR, q, 1.1 * k, TINT.white); }
+  }
+}
+// ---------------------------------------------------------------- EVENTS: weather
+function* lightning() {            // a thunderstorm
+  world.hush = 0.6; yield* ease(1, 1.7, 2, v => world.flow = v); const n = randi(6, 8);
+  const strike = X0 => {                                                                                  // a crooked line from the sky to the ground, with branches
+    const cells = [], at = new Float32Array(R); const line = (x, y, to, lean, w) => { let dir = pick([-1, 1]); while (y < to) { const run = rand(1.5, 4.5), slope = dir * rand(0.5, 1.9) + lean; for (let k = 0; k < run && y < to; k += 0.5) { x += slope * 0.5 / ASPECT * 0.7; y += 0.5; cells.push([x, y, slope > 0.35 ? '\\' : slope < -0.35 ? '/' : '|', w]); if (w === 1 && y >= 0 && y < R) at[Math.floor(y)] = x; } dir = -dir; if (w === 1 && y > 3 && chance(0.3)) line(x, y, Math.min(GR, y + rand(6, 16) * R / 50), dir * rand(0.8, 1.7), 0.5); } return x; };
+    const hit = line(X0, -1, GR, rand(-0.25, 0.25), 1); return { cells, at, hit };
+  };
+  for (let s = 0; s < n; s++) {
+    const last = s === n - 1, bolts = Array.from({ length: last ? 3 : chance(0.3) ? 2 : 1 }, (_, q) => strike(last ? C * (q + 0.5) / 3 : rand(0.15, 0.85) * C)); for (const b of bolts) { bang(b.hit, GR, 0.8, 34, 6); puff(b.hit, GR, 30, TINT.white, 15, 20, ['*', '.', "'", '+']); }
+    const T = last ? 2 : 1.4, L = light();
+    for (let t = 0; t < T;) {
+      const dt = yield; t += dt; const f = (1 - t / T) ** 1.3 * (t < 0.14 || t > 0.24 ? 1 : 0.6);
+      for (let y = 0; y < R; y++) for (let x = 0; x < C; x++) { let g = 0; for (const b of bolts) g += Math.exp(-Math.abs(x - b.at[Math.min(y, GR - 1)]) * ASPECT / (R * 0.17)); L[y * C + x] = 1 + f * (0.7 + 4.2 * g); }
+      if (f > 0.03) for (const b of bolts) for (const [x, y, ch, w] of b.cells) { if (w === 1) for (const d of [-1, 1]) lum(x + d, y, Math.min(1, f * 1.6), TINT.cyan); }
+      if (f > 0.03) for (const b of bolts) for (const [x, y, ch, w] of b.cells) paint(x, y, w === 1 && f > 0.55 ? '\u2588' : ch, Math.min(1.5, 2.2 * f) * (w === 1 ? 1 : 0.7), w === 1 ? TINT.white : TINT.cyan);
+      if (t > 0.12 && t < 0.7) { const a = (0.7 - t) * (last ? 9 : 5); for (let r = 0; r < R; r++) shift[r] = Math.round(rand(-a, a) * 0.5); }
+    }
+    world.lit = null; yield* wait(last ? 1.2 : rand(0.4, 2.2));
+  }
+  yield* ease(1.7, 1, 2, v => world.flow = v);
+}
+function* wind() {                 // the rain blows sideways, and somebody loses a hat
+  const base = GR; let t = 0, x = C * 0.62, hat = 0, hx = 0, hy = 0, wd = 0, st = 0; const T = 30, HAT = ['_|"|_'];
+  const gust = u => 0.5 * smooth(1, 5, u) * (1 - smooth(11, 14, u)) - 0.5 * smooth(16, 19, u) * (1 - smooth(24, 28, u));
+  while (t < T) {
+    const dt = yield; t += dt; wd = gust(t) * (1 + 0.22 * Math.sin(t * 2.3) + 0.1 * Math.sin(t * 5.1)); world.slant = wd; const a = Math.abs(wd), sg = Math.sign(wd) || 1;
+    if (chance(a * 1.6)) bit(sg > 0 ? -1 : C + 1, rand(0, GR), sg * rand(55, 90) * C / 110, rand(-4, 7), 2.4, pick(['~', '-', "'", ',', '"', '%', '&']), rand(0.7, 1.2), chance(0.3) ? TINT.gold : 0, 0, true);
+    if (chance(a * 0.8)) { const y = rand(3, GR - 6); for (let i = 0; i < 9; i++) bit((sg > 0 ? 0 : C) - sg * i * 2, y, sg * 80 * C / 110, 0, 1.8, '-', 0.55, TINT.white); }
+    st += dt * (a > 0.35 ? 3 : 6); const push = t < 14 ? 1 : -1; x += dt * C / 110 * (a > 0.42 ? wd * 7 : a > 0.2 ? -push * 1.2 : hat === 2 ? 0 : -3.4);
+    const lean = a > 0.25, X = Math.round(clamp(x, C * 0.2, C * 0.8)); x = clamp(x, C * 0.2, C * 0.8);
+    ground(X, 34); if (lean) stamp(X - 1, base - 2, wd > 0 ? ['o  ', ' \\-', ' /\\'] : ['  o', '-/ ', '/\\ '], 1.3, TINT.white); else man(X, base, t > 13.4 && t < 16.4 ? 'shrug' : step3(st), TINT.white, 1.3);
+    if (hat === 0) { stamp(X - 2 + (lean ? -Math.sign(wd) : 0), base - 3, HAT, 1.3, TINT.gold); if (t > 6.2) { hat = 1; hx = X; hy = base - 4; } }
+    else if (hat === 1) { hx += dt * C * 0.3; hy += dt * (-7 + Math.sin(t * 5) * 9) * R / 50; if (hx < C + 8) stamp(hx - 2, hy, Math.floor(t * 7) % 2 ? HAT : ['"|_|"'], 1.3, TINT.gold); else hat = 2; }
+    else if (hat === 2 && t > 19.5) { hat = 3; hx = C + 5; hy = R * 0.25; }
+    else if (hat === 3) { hx += (X - hx > 0 ? 1 : -1) * dt * C * 0.17; const k = clamp(1 - (hx - X) / (C + 5 - X), 0, 1); hy = R * 0.25 + (base - 3 - R * 0.25) * k * k + Math.sin(t * 6) * 2 * (1 - k); if (hx < X + 1.5) { hat = 4; } stamp(hx - 2, hy, Math.floor(t * 7) % 2 && k < 0.9 ? ['"|_|"'] : HAT, 1.3, TINT.gold); }
+    if (t > 13.8 && t < 16.2) say(X + 4, base - 5, 'my hat!'); if (hat === 4) { stamp(X - 2 + (lean ? -Math.sign(wd) : 0), base - 3, HAT, 1.3, TINT.gold); if (t > 24.5) say(X + 4, base - 5, 'thanks'); }
+  }
+  world.slant = 0;
+}
+function* snow() {                 // the rain turns to snow, which builds itself a snowman
+  world.dry = true; const N = clamp(Math.round(C * 2.2), 60, 420), H = new Float32Array(C), top = Math.min(7, R * 0.13), fl = Array.from({ length: N }, () => ({ x: rand(0, C), y: rand(-R * 1.4, 0), v: rand(4, 9) * R / 50, p: rand(0, 6), g: pick(['*', '*', '.', '+', "'", 'o']), l: rand(0.45, 1.2) }));
+  const rr = [R * 0.115, R * 0.085, R * 0.06], mid = Math.round(C * rand(0.35, 0.65)), T = 36, balls = [0, 1, 2].map(i => ({ r: rr[i], at: 11 + i * 3.6, d: i % 2 ? -1 : 1 })); let t = 0;
+  const base = GR + 1;
+  while (t < T) {
+    const dt = yield; t += dt; const melt = smooth(T - 6, T - 0.5, t); if (t > T - 6) world.dry = false;
+    for (const f of fl) { if (f.y > R + 1) continue; f.p += dt; f.y += f.v * dt; f.x += Math.sin(f.p * 1.3) * dt * 3; const X = clamp(Math.round(f.x), 0, C - 1); if (f.y >= base - H[X]) { if (H[X] < top) { const l = H[Math.max(0, X - 1)], r = H[Math.min(C - 1, X + 1)]; H[l < H[X] - 0.3 ? Math.max(0, X - 1) : r < H[X] - 0.3 ? Math.min(C - 1, X + 1) : X] += 0.55; } if (t < T - 9) { f.y = -rand(0, 6); f.x = rand(0, C); } else f.y = R + 9; continue; } mask(f.x, f.y, 1, 1, 0.9); put(f.x, f.y, f.g, f.l, TINT.white); }
+    for (let x = 0; x < C; x++) { const h = H[x] * (1 - melt); for (let y = Math.floor(base - h); y < R; y++) if (y >= base - h) { const d = y - base + h; if (t > 6 || H[x] > 0.5 || hash(x + y * 71) < (t - 3) / 3) lum(x, y, (d < 1 ? 1.2 : 0.6 - d * 0.035) * (1 - melt * 0.8), TINT.white); } }
+    let y = base - top * (1 - melt) * 0.5, ok = 0;
+    balls.forEach((b, i) => {
+      if (t < b.at) return; const u = Math.min(1, (t - b.at) / 3), from = b.d > 0 ? -8 : C + 8, X = from + (mid - from) * smooth(0, 1, u), rad = b.r * (0.4 + 0.6 * u) * (1 - melt * 0.7), rest = y - rad * 0.95, Y = i && u > 0.75 ? base - top - rad + (rest - (base - top - rad)) * smooth(0.75, 1, u) - Math.sin(smooth(0.75, 1, u) * 3.14) * 3 : i ? base - top * 0.6 - rad : rest;
+      const roll = X * 0.35 / Math.max(1, rad); for (let v = -Math.ceil(rad); v <= rad; v++) for (let w = -Math.ceil(rad / ASPECT); w <= rad / ASPECT; w++) { const a = w * ASPECT / rad, c = v / rad, q = a * a + c * c; if (q > 1) continue; lum(X + w, Y + v, 0.5 + 0.55 * Math.sqrt(1 - q) - a * 0.18 - c * 0.22 + (u < 1 ? 0.18 * Math.sin(Math.atan2(c, a) * 3 - roll) : 0), TINT.white); }
+      if (u >= 1) { y = Y - rad * 0.8; ok = i + 1; if (i === 2) { const k = t - b.at - 3; b.X = X; b.Y = Y; b.rad = rad; if (k > 0.6) for (const s of [-1, 1]) paint(X + s * 2, Y - 1, '@', 0.12, 0); if (k > 1.1) for (let e = 0; e < 4; e++) paint(X + e, Y + 0.5, e === 3 ? '>' : '=', 1.3, TINT.gold); if (k > 1.6) { const hy = Y - rad - 1; stamp(X - 4, hy - 2, ['  _____  ', '  |###|  ', '__|###|__'], 1.2, TINT.red); } if (k > 2.2) for (const s of [-1, 1]) for (let e = 0; e < 7; e++) paint(X + s * (balls[1].r / ASPECT * (1 - melt * 0.7) + e), Y + rad + balls[1].r * 0.8 - e * 0.5 * (1 + 0.5 * Math.sin(t * 5) * (s > 0 ? 1 : 0)), s > 0 ? '/' : '\\', 1, TINT.gold); if (k > 3 && k < 6) say(X + 10, Y - 2, 'brr'); if (t > T - 5.6 && t < T - 2.6) say(X + 10, Y - 2, 'see you next year'); } }
+    });
+  }
+}
+function* fire() {                 // the code catches fire, and then it is just cosy
+  const F = new Float32Array(C * R), T = 40, cx = Math.round(C / 2), b = GR; let t = 0, acc = 0; world.hush = 0.55; const talk = pick([['Tell me a scary story.', 'It was Friday. 5 pm.', 'And then?', 'We deployed.', 'AAAAH!'], ['Do you ever wonder what is up there?', 'Clouds.', 'And above the clouds?', 'The cloud.', 'Whoa.']]);
+  while (t < T) {
+    const dt = yield; t += dt; acc += dt * 26; const small = smooth(10, 14, t), out = smooth(T - 3, T, t), half = C * 0.52 * (1 - small) + 7 * small, power = smooth(0, 2.5, t) * (1 - out);
+    while (acc > 1) { acc--; for (let x = 0; x < C; x++) { const d = Math.abs(x - cx); F[b * C + x] = d < half ? power * (small > 0.5 ? 1 - 0.4 * (d / half) ** 2 : 1) * rand(0.75, 1.05) : 0; } const cool = (0.052 + small * 0.05) * 50 / R * 0.95; for (let y = 1; y <= b; y++) for (let x = 0; x < C; x++) { const v = F[y * C + x], X = x + randi(-1, 1), i = (y - 1) * C + clamp(X, 0, C - 1); F[i] = Math.max(0, v - Math.random() * cool * 1.6); } }
+    for (let y = 0; y <= b; y++) for (let x = 0; x < C; x++) { const i = y * C + x, v = F[i]; if (v < 0.07) continue; DT[i] = Math.min(0.97, v * 2.2); put(x, y, v > 0.55 && hash(i) > 0.6 ? near.G[i] : near.G[i], 0.25 + v * 1.1, v > 0.78 ? TINT.white : v > 0.42 ? TINT.gold : TINT.red); }
+    if (chance(0.5)) bit(cx + rand(-half, half), b - rand(4, 14), rand(-3, 3), -rand(8, 18) * R / 50, rand(1, 2.4), pick(['.', "'", '*']), 1.2, TINT.gold);
+    for (let y = b + 1; y < R; y++) for (let x = Math.max(0, Math.round(cx - half)); x < Math.min(C, cx + half); x++) if (small < 0.3) lum(x, y, 0.5 * power, TINT.red);
+    if (small > 0) {
+      ground(cx, 40); const L = light(); for (let y = 0; y < R; y++) for (let x = 0; x < C; x++) { const d = Math.hypot((x - cx) * ASPECT, y - b + 4) / R; L[y * C + x] = 1 - small * (1 - out) * (0.72 - 0.9 * Math.max(0, 0.6 - d) * (1 + 0.1 * Math.sin(t * 11))); }
+      if (small > 0.8) { stamp(cx - 8, b, ['=(@)=======(@)='], 1, TINT.gold); const say5 = t - 16, q = Math.floor(say5 / 3.6), jump = q === 4 ? Math.abs(Math.sin(t * 12)) * 2 : 0; for (const s of [-1, 1]) { const X = cx + s * 19; stamp(X - 2, b - 2 - (s < 0 ? jump : 0), s < 0 ? (jump ? ['\\o/ ', ' |_ ', '  ^\\'] : [' o  ', '/|\\_', ' ^^\\']) : ['  o ', '_/|\\', '/^^ '], 1.25, TINT.white); if (!(s < 0 && jump)) for (let e = 0; e < 6; e++) paint(X - s * (3 + e), b - 2 - e * 0.35, e === 5 ? '@' : '-', e === 5 ? 1.35 : 0.8, e === 5 ? TINT.white : TINT.gold); }
+        if (say5 > 0 && q < 5 && say5 % 3.6 < 3.1) { const s = q % 2 ? 1 : -1, w = talk[q].length; say(cx + s * 20, b - 5, talk[q], TINT.white, s < 0); } }
+    }
+  }
+}
+const HOUSE = ['     _     ', '   _/_\\_   ', '  |_____|  ', '  | [O] |  ', '  |_____|  ', '  /=====\\  ', '   |   |   ', '   |###|   ', '   |   |   ', '  |     |  ', '  |#####|  ', '  |     |  ', ' |   _   | ', ' |##| |##| ', '_|__|_|__|_'];
+const BOAT = ['      |\\      ', '      | \\     ', '      |  \\    ', '      |___\\   ', ' _____|_o____ ', ' \\          / '];
+function* lighthouse() {           // a beam of light sweeps through the dark rain
+  const side = pick([-1, 1]), x0 = Math.round(side > 0 ? C * 0.8 : C * 0.2), y0 = GR - HOUSE.length + 1, ly = y0 + 3, T = 27, A = new Float32Array(C * R), Q = new Float32Array(C * R); let t = 0, a = 1.2, bx = side > 0 ? -16 : C + 3;
+  for (let y = 0; y < R; y++) for (let x = 0; x < C; x++) { const dx = (x + 0.5 - x0) * ASPECT, dy = y - ly; A[y * C + x] = Math.atan2(dy, dx); Q[y * C + x] = Math.hypot(dx, dy); }
+  while (t < T) {
+    const dt = yield; t += dt; const k = smooth(0, 2.5, t) * (1 - smooth(T - 2.5, T, t)), L = light(); a += dt * 0.95; bx -= side * -1 * dt * 0; bx += side * dt * (C + 20) / T;
+    for (let i = 0; i < L.length; i++) { const sw = Math.sin(a), c = Math.cos(a), dir = c > 0 ? 0 : Math.PI, tilt = -0.22 + 0.16 * sw; let d = A[i] - dir - (c > 0 ? tilt : -tilt); d = Math.abs(Math.atan2(Math.sin(d), Math.cos(d))); const wide = 0.06 + 0.3 * sw * sw, len = 0.35 + 0.65 * Math.abs(c), beam = Math.max(0, 1 - d / wide) * smooth(R * 2.4 * len + 8, 4, Q[i]), halo = Math.max(0, 1 - Q[i] / 9) * 0.8; L[i] = 1 - k + k * (0.13 + beam * 2.1 + halo + Math.max(0, sw) ** 24 * 0.8); if (k * beam > 0.06) put(i % C, Math.floor(i / C), near.G[i], beam * 0.42 * k, TINT.gold); }
+    for (let x = 0; x < C; x++) for (let y = GR + 1; y < R; y++) { const i = y * C + x, w = Math.sin(x * 0.17 + t * 1.6 + y) + Math.sin(x * 0.07 - t); DT[i] = 0.95 * k; put(x, y, y === GR + 1 ? '~' : near.G[i], (y === GR + 1 ? 0.7 : 0.25) * k * (0.6 + 0.25 * w) * (0.7 + 0.5 * L[i]), TINT.blue); }
+    const seen = clamp((world.lit[clamp(Math.round(GR - 4), 0, R - 1) * C + clamp(Math.round(bx + 7), 0, C - 1)] - 0.13), 0, 1); stamp(bx, GR - 4 + Math.sin(t * 1.7) * 0.7, side > 0 ? BOAT : BOAT.map(s => [...s].reverse().join('').replace(/[\\/]/g, c => c === '/' ? '\\' : '/')), (0.5 + 0.8 * seen) * k, TINT.gold);
+    if ((t > 9 && t < 11) || (t > 17 && t < 19)) say(bx + 14, GR - 7, 'TOOT', TINT.gold);
+    stamp(x0 - 5, y0, HOUSE, 1.05 * k, TINT.white); for (let e = -1; e <= 1; e++) paint(x0 + e, ly, e ? '#' : 'O', 1.5 * k, TINT.gold);
+  }
+}
+// ---------------------------------------------------------------- EVENTS: things that move
+function* bounce() {               // will it hit the corner?
+  const s = upper(MINE.length && chance(0.6) ? phrase(10) : pick(['CODE', 'RAIN', 'DVD', 'HELLO', '404'])); let pic = bigText(s, Math.max(5, R * 0.17)); if (pic.w > C * 0.5) pic = bigText(s, Math.max(4, R * 0.17 * C * 0.5 / pic.w));
+  const W = C - pic.w, H = R - pic.h, T = 27, vx = C * 0.23, vy = R * 0.21, fx = chance(0.5), fy = chance(0.5), tri = (v, m) => { v = Math.abs(v) % (2 * m); return v > m ? 2 * m - v : v; }, cols = shuffle([TINT.pink, TINT.cyan, TINT.gold, TINT.green, TINT.red, TINT.blue, TINT.white]), near0 = randi(0, 1);
+  const at = u => { let x = tri((u - T) * vx, W), y = tri((u - T) * vy, H); return [fx ? W - x : x, fy ? H - y : y]; }, hits = u => Math.floor(Math.abs(u - T) * vx / W) + Math.floor(Math.abs(u - T) * vy / H); let n = hits(0), ci = 0;
+  for (let t = 0; t < T;) {
+    const dt = yield; t = Math.min(T, t + dt); const [x, y] = at(t), k = smooth(0, 1, t), h = hits(t); if (h !== n) { n = h; ci++; bang(x + pic.w / 2, y + pic.h / 2, 0.3, 24, 3); }
+    mask(x - 1, y - 1, pic.w + 2, pic.h + 2, 0.9 * k); for (const c of pic.cells) { if (chance(0.01) || !c.g) c.g = rg(); put(x + c.x, y + c.y, c.g, 1.05 * k, cols[ci % cols.length]); }
+    const soon = T - t; if (soon < 3.2 && soon > 0.4) { const m = soon > 1.7 ? 'wait for it...' : 'is it...'; const Y = Math.round(y + pic.h / 2 > R / 2 ? R * 0.22 : R * 0.72); mask(C / 2 - 9, Y - 1, 18, 3, 1); text(Math.round(C / 2 - m.length / 2), Y, m, 1.2, TINT.white); }
+  }
+  const [x, y] = at(T); for (const c of pic.cells) bit(x + c.x, y + c.y, (fx ? -1 : 1) * rand(2, 60), (fy ? -1 : 1) * rand(2, 28), rand(1, 2.6), c.g, 1.3, pick(cols), 9); const X = fx ? C : 0, Y = fy ? R : 0; for (let i = 0; i < 3; i++) { bang(X, Y, 1, 30 + i * 8, 6); yield* wait(0.18); }
+  const m = bigText('YES!', Math.min(R * 0.3, C * 0.3 * ASPECT)); yield* form(place(m, (C - m.w) / 2, (R - m.h) / 2, () => ({ ch: rg(), l: 1.15, tint: TINT.gold })), { how: 'condense', out: 'crumble', hold: 1.8, spread: 0.3 });
+}
+function* equalizer() {            // the rain has music on
+  const w = C > 70 ? 4 : 2, n = Math.floor((C * 0.86) / (w + 1)), x0 = Math.round((C - n * (w + 1)) / 2), H = R * 0.62, v = new Float32Array(n), peak = new Float32Array(n), T = 27, song = pick(['Rain on a Tin Roof', 'Drip Hop', 'Cloudy with a Chance of Bass', 'Purple-ish Rain', 'Here Comes the Sum']); let t = 0, mx = n * 0.3, md = 1, my = 0, vy = 0; world.hush = 0.5;
+  while (t < T) {
+    const dt = yield; t += dt; const k = smooth(0, 1.5, t) * (1 - smooth(T - 2, T, t)), beat = t * 2.05, kick = Math.exp(-(beat % 1) * 4.5), snare = Math.exp(-((beat + 1) % 2) * 5), hat = Math.exp(-((beat * 4) % 1) * 3), build = 0.75 + 0.25 * Math.sin(t * 0.5), mel = 0.42 + 0.22 * Math.sin(Math.floor(beat * 2) * 2.4) + 0.08 * Math.sin(Math.floor(beat * 2) * 5.1);
+    for (let i = 0; i < n; i++) { const f = i / n, g = Math.max(0.05, build * (kick * Math.exp(-f * 7) + snare * 0.75 * Math.exp(-(((f - 0.35) / 0.16) ** 2)) + hat * 0.42 * smooth(0.55, 0.95, f) + 0.72 * Math.exp(-(((f - mel) / 0.07) ** 2)) + 0.12 * hash(i + Math.floor(t * 12)))); v[i] += (Math.min(1, g) - v[i]) * (1 - Math.exp(-dt * (g > v[i] ? 28 : 6))); peak[i] = Math.max(peak[i] - dt * 0.35, v[i]);
+      const h = v[i] * H * k, X = x0 + i * (w + 1); for (let y = 0; y < h; y++) for (let e = 0; e < w; e++) { const q = y / H; lum(X + e, GR - y, 0.7 + 0.45 * q, q > 0.72 ? TINT.red : q > 0.46 ? TINT.gold : 0); } for (let e = 0; e < w; e++) put(X + e, GR - peak[i] * H * k - 1, '=', 1.2 * k, TINT.white); }
+    mx += md * dt * 2.2; if (mx > n - 2) md = -1; if (mx < 1) md = 1; const f = GR - peak[Math.round(mx)] * H * k - 2; vy += 60 * dt; my += vy * dt; if (my > f || t < 0.2) { my = f; vy = -13; } if (k > 0.5) man(x0 + mx * (w + 1) + 1, my, Math.floor(beat) % 2 ? 'up' : 'shrug', TINT.white, 1.3);
+    const s = '> ' + song, tm = `0:${String(Math.floor(t)).padStart(2, '0')}`; mask(x0 - 1, 2, s.length + 10, 3, k); text(x0, 3, s, 1.15 * k, TINT.white); text(x0 + s.length + 2, 3, tm, 0.8 * k, 0);
+  }
+}
+function* tree() {                 // a tree grows, blossoms and lets go
+  const segs = [], tips = [], x0 = Math.round(C * rand(0.38, 0.62)), S = R * 0.2, tint = pick([TINT.pink, TINT.pink, TINT.gold, TINT.white]); world.hush = 0.6;
+  const grow = (x, y, a, len, w, t) => { const x1 = x + Math.cos(a) * len / ASPECT, y1 = y + Math.sin(a) * len; segs.push({ x, y, x1, y1, w, t, d: len / S * 1.5 }); const T = t + len / S * 1.5; if (len < S * 0.24) { tips.push([x1, y1, T]); return; } if (len < S * 0.5) tips.push([x1, y1, T + 0.6]); const n = chance(0.35) ? 3 : 2; for (let i = 0; i < n; i++) grow(x1, y1, a + (n === 2 ? (i ? 0.42 : -0.42) : (i - 1) * 0.55) + rand(-0.16, 0.16) + (-Math.PI / 2 - a) * 0.1, len * rand(0.7, 0.84), w * 0.68, T); };
+  grow(x0, GR + 0.5, -Math.PI / 2 + rand(-0.06, 0.06), S * 1.15, 2.6, 0); const high = Math.min(...tips.map(q => q[1])), fit = Math.min(1, (GR - R * 0.12) / (GR - high)), sx = v => x0 + (v - x0) * fit, sy = v => GR + (v - GR) * fit;      // never taller than the screen
+  for (const s of segs) { s.x = sx(s.x); s.x1 = sx(s.x1); s.y = sy(s.y); s.y1 = sy(s.y1); } for (const q of tips) { q[0] = sx(q[0]); q[1] = sy(q[1]); } const done = Math.max(...tips.map(q => q[2])), fl = []; for (const [x, y, t] of tips) for (let i = 0; i < 9; i++) { const a = rand(0, 6.283), r = rand(0, 1) ** 0.6 * R * 0.055; fl.push({ x: x + Math.cos(a) * r / ASPECT, y: y + Math.sin(a) * r, t: t + rand(0.2, 2.6), g: pick(['*', '%', '@', 'o', '&', '+']), l: rand(0.6, 1.3), off: done + 9 + rand(0, 7) }); }
+  const T = done + 19;
+  for (let t = 0; t < T;) {
+    const dt = yield; t += dt; const k = 1 - smooth(T - 2, T, t), sway = y => Math.sin(t * 1.1 + y * 0.05) * clamp((GR - y) / R, 0, 1) * 1.6; ground(x0, 36);
+    for (const s of segs) { const u = clamp((t - s.t) / s.d, 0, 1); if (!u) continue; const n = Math.ceil(Math.max(Math.abs(s.x1 - s.x), Math.abs(s.y1 - s.y)) * 1.2), an = Math.abs((s.x1 - s.x) * ASPECT) / Math.max(0.01, Math.abs(s.y1 - s.y)), ch = an > 1.6 ? '=' : an > 0.45 ? (s.x1 > s.x ? '/' : '\\') : '|'; for (let i = 0; i <= n * u; i++) { const y = s.y + (s.y1 - s.y) * i / n, x = s.x + (s.x1 - s.x) * i / n + sway(y), w = Math.max(0, Math.round(s.w)); for (let e = -w; e <= w; e++) { mask(x + e, y, 1, 1, 0.95 * k); put(x + e, y, w > 1 ? pick([ch, near.G[clamp(Math.round(y), 0, R - 1) * C + clamp(Math.round(x + e), 0, C - 1)]]) : ch, (0.85 - Math.abs(e) * 0.12) * k, TINT.gold); } } }
+    for (const f of fl) { if (t < f.t || f.gone) continue; if (t > f.off) { f.gone = true; bit(f.x + sway(f.y), f.y, rand(4, 11), rand(1, 3), rand(3, 6), f.g, f.l, tint, 0.8); continue; } const u = Math.min(1, (t - f.t) * 2); mask(f.x + sway(f.y), f.y, 1, 1, 0.95); put(f.x + sway(f.y), f.y, u < 1 ? '.' : f.g, f.l * u, tint); }
+    if (t > done - 1 && k > 0.4) { const X = x0 + 9; stamp(X - 1, GR - 2, ['  o ', '_/|\\', '\\_^^'], 1.2, TINT.white); if (t > done + 2 && t < done + 5) say(X + 4, GR - 5, 'nice'); }
+  }
+}
+// ---------------------------------------------------------------- EVENTS: more little stories
+const LOCO = ['  _________        ___     ', '  |  ___  |  __    | |     ', '  | |   | |_(__)___| |___  ', '  | |___| |              \\ ', '  |       |   C O D E    |)', '  |_______|______________|=', '                        \\\\_'];
+function* train() {                // your message, by rail: the engine leads to the left so that the words read in order
+  const words = phrase(40).split(' ').filter(Boolean), cars = words.map(w => ({ w, n: Math.max(9, w.length * 2 + 3) })), LW = LOCO[0].length, len = LW + cars.reduce((a, c) => a + c.n + 2, 0) + 14, y = GR - 7, ENGINE = mirror(LOCO).map(s => s.replace('E D O C', 'C O D E')), tint = [TINT.red, TINT.gold, TINT.cyan, TINT.green, TINT.pink, TINT.blue]; let x = C + 2, t = 0; world.hush = 0.75;
+  while (x + len > -4) {
+    const dt = yield; t += dt; x -= dt * 17 * C / 110; const f = Math.floor(-x / 2), wheel = X => stamp(X, GR, [['(|)', '(\\)', '(-)', '(/)'][((f % 4) + 4) % 4]], 1.25, TINT.white);
+    for (let i = 0; i < C; i++) put(i, GR + 1, i % 4 ? '=' : '#', 0.6 * Math.min(1, t * 2, (x + len + 4) / 10), 0);
+    stamp(x, y, ENGINE, 1.25, TINT.gold); for (const d of [3, 8, 14, 19]) wheel(x + d); stamp(x + LW - 8, y + 2, [' o '], 1.3, TINT.white);
+    if (chance(dt * 15)) for (let i = 0; i < 3; i++) bit(x + LW - 21 + rand(-1, 1), y - 1, rand(4, 13), -rand(5, 10) * R / 50, rand(1.2, 2.6), pick(['o', 'O', '@', '(', ')', '%']), rand(0.6, 1.1), TINT.white, -1);
+    let X = x + LW; cars.forEach((c, i) => { const at = X + 2, I = c.n - 2, lab = [...c.w].join(' '), pad = Math.floor((I - lab.length) / 2), T = WORDS ? TINT.words : tint[i % tint.length]; X += c.n + 2; if (at > C || at + c.n < 0) return; stamp(at - 2, y + 1, ['  .' + '-'.repeat(I) + '.', '  |' + ' '.repeat(I) + '|', '  |' + ' '.repeat(I) + '|', '  |' + ' '.repeat(I) + '|', "=='" + '-'.repeat(I) + "'"], 0.95, T); for (let e = 0; e < lab.length; e++) if (lab[e] !== ' ') paint(at + 1 + pad + e, y + 3, lab[e], 1.4, TINT.white); wheel(at + 1); wheel(at + c.n - 4); });
+    stamp(X, y + 2, ['  .___________.', '  |  _     _  |', '  | |_|   |_| |', '==|___________|'], 1, TINT.red); wheel(X + 3); wheel(X + 10); man(X + 8, y + 1, Math.floor(t * 4) % 2 ? 'wave0' : 'wave1');
+    if (t > 1.2 && t < 3.6) say(x + 1, y - 2, 'CHOO CHOO', TINT.white, true);
+  }
+}
+const MAMA = ['   __      ', ' <(o )___  ', '  ( ._>  / ', '   `----\'  '], BABY = [' _   ', '<\')_ ', ' (_/ '];
+function* ducks() {                // a family crosses, and one of them is easily distracted
+  const V = 8.5 * C / 110, n = 5, y = GR - 4; let t = 0, x = C + 2; const gapx = 9, late = { x: 0, on: 0, t: 0 }; let fly = null, end = false; world.hush = 0.85;
+  const feet = (X, w, k) => { paint(X + 3 + (Math.sin(k) > 0 ? 1 : 0), GR + 1, '^', 1.1, TINT.gold); paint(X + w + 3 - (Math.sin(k) > 0 ? 1 : 0), GR + 1, '^', 1.1, TINT.gold); };
+  let lx = x + 13 + (n - 1) * gapx;
+  while (!end) {
+    const dt = yield; t += dt; x -= V * dt; const k = t * 9; ground(x + 24, 48); stamp(x, y + (Math.sin(k) > 0.3 ? 0 : 1) - 0 + 0, MAMA, 1.3, TINT.white); paint(x + 1, y + 1 + (Math.sin(k) > 0.3 ? 0 : 1), '<', 1.4, TINT.gold); feet(x, 3, k);
+    for (let i = 0; i < n - 1; i++) { const X = x + 13 + i * gapx, u = k * 1.3 + i * 1.4; stamp(X, GR - 2 + (Math.sin(u) > 0.2 ? 0 : 1) - 0, BABY, 1.25, TINT.gold); feet(X - 2, 1, u); }
+    const home = x + 13 + (n - 1) * gapx, stop = C * 0.55;                                                // the last one
+    if (late.on === 0) { lx = home; if (lx < stop) { late.on = 1; fly = { x: lx - 6, y: GR - 6 }; } } else if (late.on === 1) { late.t += dt; if (fly) { fly.x = lx - 4 + Math.sin(t * 1.7) * 7; fly.y = GR - 7 + Math.sin(t * 3.1) * 2; if (late.t > 5.4) { fly.y -= (late.t - 5.4) * 14; } } if (late.t > 6.6) { late.on = 2; } } else lx += (home < lx ? -1 : 0) * V * 2.7 * dt, lx = Math.max(lx, home);
+    if (fly && late.on === 1) { mask(fly.x - 2, fly.y - 1, 5, 3, 1); text(fly.x - 1, fly.y, Math.sin(t * 16) > 0 ? '}|{' : ')|(', 1.35, TINT.pink); }
+    const run = late.on === 2 && lx > home + 0.5, u = t * (run ? 26 : 11), hop = late.on === 1 && late.t > 1.4 && late.t < 5 ? Math.abs(Math.sin(t * 5)) * 2.4 : 0; stamp(lx, GR - 2 - hop + (late.on === 1 ? 1 : Math.sin(u) > 0.2 ? 0 : 1), BABY, 1.3, TINT.gold); if (!hop) feet(lx - 2, 1, late.on === 1 ? 1 : u);
+    if (late.on === 1 && late.t > 5.9) say(lx + 5, GR - 5, '?', TINT.gold); if (run && lx < stop) say(lx + 5, GR - 5, 'peep! peep!', TINT.gold); if ((t > 2.5 && t < 4.5) || (late.on === 1 && late.t > 4 && late.t < 5.8)) say(x + 4, y - 2, 'QUACK');
+    if (run && chance(0.3)) bit(lx + 6, GR, rand(4, 9), -rand(1, 4), 0.5, '.', 0.9, TINT.white);
+    end = lx < -8 && x < -12;
+  }
+}
+const TAP = ['            _____I_____  ', '           (_____ _____) ', '               | |       ', '==============_| |_____  ', '                       \\ ', '==================___   |', '                     |  |', '                     |__|'];
+function* tap() {                  // somebody turns the rain off
+  const sx = Math.round(C * 0.5) - 22, px = sx + 22; let y = Math.round(R * 0.12), ux = -18, turn = 0, t = 0, drip = null, wet = 0; const stand = px - 8;
+  const top = [String.raw`    __.-'-.__    `, String.raw` .-'         '-. `, String.raw`/_.-._.-._.-._.-\ `];
+  const draw = (umb, walk, pose) => {
+    for (let i = 0; i < sx; i++) for (const j of [3, 5]) paint(i, y + j, '=', 0.95, TINT.gold); mask(0, y + 3, sx + 22, 3, 1); stamp(sx, y, TAP, 1.15, TINT.gold);
+    const h = Math.round(Math.abs(Math.cos(turn)) * 5); for (let i = -5; i <= 5; i++) { paint(sx + 17 + i, y, ' ', 0); if (Math.abs(i) <= Math.max(1, h)) paint(sx + 17 + i, y, i ? '=' : 'I', 1.35, TINT.red); }
+    const X = Math.round(ux); ground(X + 8, 30); if (umb) { mask(X, GR - 6, 17, 8, 1); sprite(X, GR - 7, [...top, '        |        ', '      O |        ', '     /|\\/        ', '      |          '], 1.2, TINT.cyan); text(X, GR, walk ? ['     / \\         ', '     | |         ', '     \\ /         '][Math.floor(t * 4) % 3] : '     / \\         ', 1.2, TINT.cyan); }
+    else { man(X + 6, GR, pose || 'stand', TINT.cyan); if (!pose) stamp(X + 9, GR - 2, ['|', '|', 'J'], 1.1, TINT.cyan); }
+  };
+  while (ux < stand) { const dt = yield; t += dt; ux += dt * C * 0.13; draw(true, true); }
+  for (let u = 0; u < 2.6;) { const dt = yield; t += dt; u += dt; turn += dt * 3.2; if (u > 0.4) { world.dry = true; world.flow = 1.6; } if (u > 0.3 && u < 2.2) say(sx + 26, y - 1, 'squeak', TINT.red); draw(true); }
+  for (let u = 0; u < 3.2;) { const dt = yield; t += dt; u += dt; draw(u < 2.2); }
+  for (let n = 0; n < 2; n++) { for (let u = 0; u < 1; u += yield) { draw(false); put(px + 1, y + 8, u < 0.5 ? '.' : 'o', 0.7 + u * 0.6, TINT.cyan); } let v = 0; for (let Y = y + 8; Y < GR - 2;) { const dt = yield; t += dt; v += 55 * dt; Y += v * dt; draw(false); put(px + 1, Y, 'o', 1.4, TINT.cyan); put(px + 1, Y - 1, "'", 0.8, TINT.cyan); } }
+  bang(px + 1, GR - 2, 0.8, 16, 4); puff(px + 1, GR - 2, 16, TINT.cyan, 7, 22, ["'", '.', ',']); for (let u = 0; u < 2;) { const dt = yield; t += dt; u += dt; draw(false); if (u > 0.3) say(ux + 11, GR - 5, 'hey', TINT.cyan); }
+  for (let u = 0; u < 1.5;) { const dt = yield; t += dt; u += dt; turn -= dt * 9; if (u > 0.7) { world.dry = false; world.flow = 2.6; world.rainGain = 1.25; } draw(false); }
+  for (let u = 0; u < 3.2;) { const dt = yield; t += dt; u += dt; for (let e = 0; e < 5; e++) for (let Y = y + 8; Y < GR - 3; Y++) lum(px - 1 + e, Y, 0.6 + 0.8 * hash(Math.floor(Y - t * 45) + e * 17), TINT.cyan); if (chance(0.9)) puff(px + 1, GR - 3, 3, TINT.cyan, 10, 26, ["'", '.', ',']); draw(false, false, 'up'); if (u > 0.4) say(ux + 14, GR - 6, 'HEY!', TINT.cyan); }
+  yield* ease(2.6, 1, 0.8, v => { world.flow = v; world.rainGain = 1; draw(true); }); const y0 = y; let up = 0;
+  while (ux < C + 3) { const dt = yield; t += dt; ux += dt * C * 0.2; up += dt * 9; y = Math.round(y0 - up); draw(true, true); }      // the pipe slides away
+}
+const ROCKET = ['     ^     ', '    / \\    ', '   /___\\   ', '   |   |   ', '   |(o)|   ', '   |   |   ', '   | 1 |   ', '   | 0 |   ', '  /|   |\\  ', ' / |___| \\ ', '/__/###\\__\\'];
+function* rocket() {               // 3, 2, 1
+  const x = Math.round(C * rand(0.4, 0.6)) - 5, h = ROCKET.length, dx = C * 0.24 * (x > C / 2 ? -1 : 1); let y = GR - h, v = 0, t = 0; world.hush = 0.7;
+  const pad = () => { stamp(x - 3, GR, ['=[###########]='], 0.9, 0); ground(x + 5, 40); };
+  for (const n of ['3', '2', '1']) { const pic = bigText(n, R * 0.34), X = Math.round(C / 2 + dx - pic.w / 2), Y = Math.round(R * 0.25); for (const c of pic.cells) c.g = rg(); bang(X + pic.w / 2, Y + pic.h / 2, 0.5, 24, 4); for (let u = 0; u < 1; ) { const dt = yield; u += dt; t += dt; pad(); stamp(x, y, ROCKET, 1.2, TINT.white); mask(X - 2, Y - 1, pic.w + 4, pic.h + 2, 0.95 * smooth(1, 0.8, u)); for (const c of pic.cells) if (u < 0.75 || hash(c.x + c.y * 7) > (u - 0.75) * 4) put(X + c.x, Y + c.y, c.g, 1.35 - u * 0.5, TINT.gold); if (n === '1' && chance(0.7)) puff(x + 5, GR, 3, TINT.white, 9, -2, ['o', '.', '@', '(', ')']); } }
+  bang(x + 5, GR, 0.9, 30, 6);
+  while (y > -h - 14) {
+    const dt = yield; t += dt; v += dt * (5 + v * 0.55) * R / 50; y -= v * dt; pad(); const jit = v < 9 && Math.floor(t * 20) % 2 ? 1 : 0; stamp(x + jit, y, ROCKET, 1.3, TINT.white); paint(x + jit + 5, y + 4, 'o', 1.4, TINT.cyan);
+    const L = 5 + Math.min(12, v); for (let j = 0; j < L; j++) for (let i = -2; i <= 2; i++) if (Math.abs(i) <= 2.4 * (1 - j / L) + 0.3) lum(x + 5 + i, y + h + j, 1.45 - j / L * 0.8 + rand(-0.2, 0.2), j < L * 0.3 ? TINT.white : j < L * 0.65 ? TINT.gold : TINT.red);
+    if (y + h + L > GR - 4 || v < 14) for (let i = 0; i < 5; i++) bit(x + 5 + rand(-3, 3), Math.min(GR, y + h + L), rand(-26, 26) * C / 110, -rand(0, 5), rand(0.8, 2), pick(['o', 'O', '@', '(', ')', '.']), rand(0.5, 1), TINT.white, -1.5); else if (chance(0.8)) bit(x + 5 + rand(-1, 1), y + h + L, rand(-2, 2), rand(2, 6), rand(0.8, 1.6), pick(['o', '.', '@']), 0.6, TINT.white);
+  }
+  for (let u = 0; u < 2;) { const dt = yield; u += dt; t += dt; pad(); }
+  const CH = ['   .-"""""-.   ', ' .\'  |   |  \'. ', '/_.-._.-._.-._\\', '  \\    |    /  ', '   \\   |   /   ', '    \\ _|_ /    ', '     /   \\     ', '    | \\o/ |    ', '    \'-----\'    ']; let Y = -10, X = x - 2 + dx * 0.5; while (Y < GR - 8) { const dt = yield; t += dt; Y += dt * 7.5 * R / 50; pad(); stamp(X + Math.sin(t * 1.3) * 4, Y, CH, 1.25, TINT.gold); if (Y > R * 0.2 && Y < R * 0.55) say(X + 18 + Math.sin(t * 1.3) * 4, Y + 6, 'again!'); }
+  X += Math.sin(t * 1.3) * 4; bang(X + 7, GR, 0.4, 16, 3); for (let u = 0; u < 2.4;) { const dt = yield; u += dt; pad(); stamp(X, GR - 1, ['     /   \\     ', '    \'-----\'    '], 1.2, TINT.gold); man(X + 7, GR - 2, 'up'); if (u > 2) puff(X + 7, GR - 1, 3, TINT.gold, 8, 12); }
+}
+const COW = ['^__^        ', '(oo)\\_______', '(__)\\       )\\', '    ||----w |', '    ||     ||'], SAUCER = ['            ____            ', '         .-\'    \'-.         ', '       _/   o  o   \\_       ', '   _.-\'______________\'-._   ', ' .\'                      \'. ', '(__________________________)', '    \'-.______________.-\'    '];
+function* ufo() {                  // they borrow a cow
+  const cx = Math.round(C * rand(0.4, 0.6)), sw = 28; let t = 0, x = -sw, y = R * 0.1, cy = GR - 4, k = 0; world.hush = 0.7; const Y1 = R * 0.12;
+  const ship = () => { const Y = y + Math.sin(t * 2.2) * 0.8; stamp(x, Y, SAUCER, 1.15, TINT.green); for (let i = 0; i < 6; i++) paint(x + 3 + i * 4, Y + 4, 'O', (Math.floor(t * 7) + i) % 3 ? 0.4 : 1.5, [TINT.red, TINT.gold, TINT.cyan][i % 3]); };
+  const beam = a => { const X = x + 14, y0 = y + 7; for (let Y = Math.round(y0); Y <= GR + 1; Y++) { const w = 4 + (Y - y0) * 0.42; for (let i = -Math.round(w); i <= w; i++) lum(X + i, Y, a * (0.3 + 0.28 * Math.sin(Y * 0.9 + t * 11) + (Math.abs(Math.abs(i) - w) < 1 ? 0.5 : 0)), TINT.green); } };
+  const cow = (Y, l = 1.3) => stamp(cx - 7, Y, COW, l, TINT.white), base = () => { ground(cx, 40); };
+  function* move(to, s) { const a = x; for (let u = 0; u < s;) { const dt = yield; u += dt; t += dt; x = a + (to - a) * smooth(0, s, u); y = Y1 + Math.sin(u / s * 3.14) * -2; base(); if (k < 2) cow(cy); ship(); if (k === 0 && u < s * 0.6) say(cx + 8, cy - 1, 'MOO'); if (k === 3) say(cx + 8, cy - 1, 'MOO.'); } }
+  yield* move(cx - 14, 3.4);
+  for (let u = 0; u < 5;) { const dt = yield; u += dt; t += dt; base(); beam(Math.min(1, u * 2)); if (u > 1) cy = GR - 4 - (GR - 4 - y - 4) * smooth(1, 5, u); cow(cy); ship(); if (u > 1.4 && u < 3.6) say(cx + 11, cy, 'MOO?'); }
+  k = 2; bang(x + 14, y + 4, 0.5, 24, 4); yield* move(C + 6, 1.4); for (let u = 0; u < 2.6;) { const dt = yield; u += dt; t += dt; base(); if (u > 0.5) { const d = '. . .'; text(cx - 2, GR - 1, d.slice(0, 1 + 2 * Math.floor((u - 0.5) / 0.6)), 1, TINT.white); } }
+  yield* move(cx - 14, 1.6);
+  for (let u = 0; u < 4.4;) { const dt = yield; u += dt; t += dt; base(); beam(Math.min(1, u * 3) * (1 - smooth(4, 4.4, u))); cy = y + 4 + (GR - 4 - y - 4) * smooth(0.3, 3.8, u); cow(cy); if (cy > y + 7) stamp(cx - 6, cy - 2, [' ^ ', '/*\\'], 1.4, TINT.pink); ship(); if (u < 2.6) say(x + 30, y + 2, 'nice party', TINT.green); }
+  k = 3; const a = x; for (let u = 0; u < 4;) { const dt = yield; u += dt; t += dt; base(); cy = GR - 4; cow(cy); stamp(cx - 6, cy - 2, [' ^ ', '/*\\'], 1.4, TINT.pink); if (u > 0.6) { x = a - (C + sw) * smooth(0.6, 1.8, u) * 1.2; } if (x > -sw) ship(); if (u > 1.4) say(cx + 9, cy - 1, 'MOO!'); }
+  for (let i = 0; i < 5; i++) for (let j = 0; j < 14; j++) if (COW[i][j] && COW[i][j] !== ' ') bit(cx - 7 + j, cy + i, rand(-3, 3), rand(-6, 0), rand(0.8, 1.6), COW[i][j], 1.2, TINT.white, 22);
+}
+function* jellyfish() {            // they drift up through the dark
+  world.hush = 0.45; const T = 30, J = Array.from({ length: clamp(Math.round(C / 22), 2, 7) }, (_, i, a) => ({ x: (i + rand(0.25, 0.75)) / clamp(Math.round(C / 22), 2, 7) * C, y: R * rand(1, 1.55), r: R * rand(0.07, 0.15), p: rand(0, 6), w: rand(1.7, 2.4), tint: [TINT.cyan, TINT.pink, TINT.blue, TINT.white][i % 4], d: rand(-1, 1) })).sort((a, b) => a.r - b.r);
+  for (let t = 0; t < T && J.some(j => j.y > -j.r * 3.2);) {
+    const dt = yield; t += dt; const k = 1 - smooth(T - 2.5, T, t);
+    for (const j of J) {
+      j.p += dt * j.w; const pulse = Math.sin(j.p), push = Math.max(0, Math.cos(j.p)); j.y -= dt * (1 + push * 6.4) * R / 50 * (1.3 - j.r / R * 2); j.x += Math.sin(t * 0.3 + j.d * 5) * dt * 1.5; const a = j.r * (1 + 0.16 * pulse), b = j.r * (1 - 0.14 * pulse) * 0.95, wx = a / ASPECT;
+      for (let e = 0; e < 7; e++) { const q = (e - 3) / 3, L = j.r * (2.3 + 0.9 * hash(e + j.d)); for (let s = 0; s < L; s++) { const u = s / L, X = j.x + q * wx * 0.74 * (1 - u * 0.35) + Math.sin(s * 0.38 - j.p * 1.3 + e * 0.8) * (0.6 + u * 3), Y = j.y + s + b * 0.1; mask(X, Y, 1, 1, 0.8 * k); put(X, Y, e % 2 ? (Math.sin(s * 0.38 - j.p * 1.3 + e * 0.8 + 1.5) > 0 ? ')' : '(') : near.G[clamp(Math.round(Y), 0, R - 1) * C + clamp(Math.round(X), 0, C - 1)], (0.95 - u * 0.8) * (e % 2 ? 1 : 0.7) * k, j.tint); } }
+      for (let v = -Math.ceil(b); v <= b * 0.22; v++) for (let w = -Math.ceil(wx); w <= wx; w++) { const u = w / wx, c = v / b, q = Math.hypot(u, c < 0 ? c : c * 2.2); if (q > 1) continue; const frill = c > 0.02, gl = Math.hypot(u + 0.35, c + 0.55) < 0.2; lum(j.x + w, j.y + v, (frill ? 0.7 + 0.5 * Math.sin(w * 1.6 + j.p) : gl ? 1.4 : 0.16 + 0.85 * q ** 3 + 0.32 * Math.max(0, Math.cos(u * 9)) * (c + 1)) * k, j.tint); }
+      if (chance(dt * 0.5)) bit(j.x + rand(-2, 2), j.y - b, 0, -rand(3, 6), 1.5, pick(['o', '.', 'O']), 0.9, j.tint);
+    }
+  }
+}
+// ---------------------------------------------------------------- EVENTS: more rare ones
+function* door() {                 // somebody opens a door in the rain
+  const x0 = Math.round(C * rand(0.38, 0.6)), H = clamp(Math.round(R * 0.32), 8, 18), W = Math.round(H * 0.5 / ASPECT), y0 = GR - H + 1; let t = 0, open = 0, k = 0, m = null; const line = pick([['Oh.', 'Wrong simulation.', 'Sorry.'], ['Is it still raining?', 'It is.', 'Never mind.'], ['Did somebody order', 'one (1) umbrella?', 'No? OK.']]);
+  const draw = () => {
+    const L = light(), dw = Math.round(W * open); for (let y = 0; y < R; y++) for (let x = 0; x < C; x++) { const dx = x < x0 ? x0 - x : x > x0 + W ? x - x0 - W : 0, dy = y < y0 ? y0 - y : 0, d = Math.hypot(dx * ASPECT, dy); L[y * C + x] = 1 - k * 0.72 + k * open * 1.5 * Math.exp(-d / (R * 0.13)); }
+    for (let y = GR + 1; y < R; y++) { const s = (y - GR) * 2.6; for (let x = Math.round(x0 - s); x <= x0 + dw + s * 0.7; x++) if (open > 0.03) lum(x, y, (1 - (y - GR) / (R - GR + 3)) * 0.95 * k, TINT.gold); }
+    for (let y = y0; y <= GR; y++) for (let x = 0; x < W; x++) { const lit = x < dw; lum(x0 + x, y, lit ? 1.0 + 0.35 * hash(x + y * 9 + Math.floor(t * 9)) : 0.04, lit ? TINT.gold : 0); }
+    const leaf = Math.max(2, Math.round(W * (1 - open) * 1)); for (let y = y0; y <= GR; y++) for (let x = 0; x < leaf; x++) { const e = x === 0 || x === leaf - 1 || y === y0, panel = !e && leaf > 7 && ((y - y0 === 2 || y - y0 === Math.floor(H / 2) || y === GR - 1) || x === 2 || x === leaf - 3) && x >= 2 && x <= leaf - 3; paint(x0 + dw + x, y, e ? (y === y0 ? '=' : '|') : panel ? (x === 2 || x === leaf - 3 ? '|' : '-') : ' ', (e ? 1 : 0.55) * k, 0); } paint(x0 + dw + 1, y0 + Math.round(H * 0.55), 'o', 1.4 * k, TINT.gold);
+    for (let y = y0 - 1; y <= GR; y++) for (const x of [x0 - 1, x0 + W]) paint(x, y, '#', 1 * k, 0); for (let x = x0 - 1; x <= x0 + W; x++) paint(x, y0 - 1, '#', 1 * k, 0); ground(x0 + W / 2, 40);
+    if (m) { man(m.x, GR, m.pose, m.out ? TINT.white : 0, m.out ? 1.3 : 0.05); if (m.say) say(m.x - 2, GR - 4, m.say, TINT.white, true); }
+  };
+  function* run(s, f) { for (let u = 0; u < s;) { const dt = yield; u += dt; t += dt; if (f) f(Math.min(1, u / s), dt); draw(); } }
+  yield* run(1.6, u => k = u); yield* run(0.8); yield* run(2, u => open = 0.8 * smooth(0, 1, u)); m = { x: x0 + 4, pose: 'stand', out: false }; yield* run(0.8); m.out = true;
+  const go = (to, s) => { const a = m.x; return run(s, u => { m.x = a + (to - a) * u; m.pose = step3(t * 7); }); }; yield* go(x0 - 6, 1.4); m.pose = 'stand'; yield* run(0.9); m.pose = 'shrug'; for (const l of line) { m.say = l; yield* run(1.9); m.say = null; m.pose = 'stand'; yield* run(0.35); } yield* go(x0 + 4, 1.3); m.pose = 'wave0'; yield* run(0.7); m = null; yield* run(1.1, u => open = 0.8 * (1 - smooth(0, 1, u))); open = 0; bang(x0 + W / 2, GR - H / 2, 0.6, 26, 4); yield* run(1.2); yield* run(1.4, u => k = 1 - u);
+}
+function* blackhole() {            // everything falls in, and comes back out
+  const T = 23, cx = C / 2, cy = R * 0.46, rh = Math.min(R * 0.15, C * ASPECT * 0.13), P = []; for (let y = 0; y < R; y++) for (let x = 0; x < C; x++) { const dx = (x + 0.5 - cx) * ASPECT, dy = y + 0.5 - cy; P.push([dx, dy, Math.hypot(dx, dy), Math.atan2(dy, dx)]); }
+  const lane = (a, r, t) => { const w = 2.2 / (0.4 + (r / rh) ** 1.3), n = 46, q = ((a + t * w) / 6.2832 % 1 + 1) % 1 * n, s = Math.floor(q), ring = Math.floor(r / rh * 7); return 0.25 + 0.75 * hash(s * 1.7 + ring * 31.3) ** 1.6; };
+  for (let t = 0; t < T;) {
+    const dt = yield; t += dt; const k = smooth(0, 4, t), sh = 1 - smooth(T - 2.2, T - 0.1, t), h = rh * k * sh + 0.01, spin = t * 1.1;
+    for (let i = 0; i < P.length; i++) {
+      const [dx0, dy0, r0] = P[i], f = 1 / Math.max(0.05, k * sh), dx = dx0 * f, dy = dy0 * f, r = r0 * f; let l = 0, tint = TINT.gold;
+      const ry = dy * 0.985 + dx * 0.17, rx = dx * 0.985 - dy * 0.17, rd = Math.hypot(rx, ry / 0.2), front = ry > -rh * 0.03, inner = rh * 1.35, outer = rh * 3.9;
+      if (rd > inner && rd < outer && (front || r > rh * 1.02)) l = (1 - (rd - inner) / (outer - inner)) ** 0.8 * lane(Math.atan2(ry / 0.2, rx), rd, spin) * (1.25 - rx / outer * 0.55) * 1.45;
+      if (r > rh * 1.0 && r < rh * 1.9) { const q = (r - rh) / (rh * 0.9), u = Math.max(0, 1 - Math.abs(q - 0.22) * 1.5) * lane(Math.atan2(ry, rx), r * 1.6, spin) * (ry < 0 ? 1.25 : 0.6); if (u > l) l = u; } if (Math.abs(r - rh * 1.04) < 0.55 * f) l = Math.max(l, 1.35);
+      const hole = r < rh, dark = Math.min(1, k * 1.05) * clamp(1.5 - r0 / (R * 0.95), 0.25, 1) * Math.max(0.0, sh); if (l < 0.05) { const an = P[i][3] + spin * 2.4 / (0.6 + r / rh) + Math.log(r + 1) * 2.2, s = Math.floor(((an / 6.2832 % 1 + 1) % 1) * 90), q = ((Math.log(r + 1) * 1.8 + t * 0.55 + hash(s) * 4) % 1 + 1) % 1; l = hole ? 0 : q ** 4 * 0.75 * hash(s + 5); tint = 0; } else tint = l > 1.05 ? TINT.white : l > 0.42 ? TINT.gold : TINT.red;
+      if (hole && !(front && l > 0.05 && tint)) { DT[i] = 1; OL[i] = 0; continue; } DT[i] = Math.max(DT[i], dark); if (l * dark > 0.03) put(i % C, Math.floor(i / C), near.G[i], l * Math.min(1, dark * 1.2), tint);
+    }
+    if (chance(0.7) && sh > 0.9) { const a = rand(0, 6.283), r = R * rand(0.7, 1); bit(cx + Math.cos(a) * r / ASPECT, cy + Math.sin(a) * r, (-Math.cos(a) * 22 - Math.sin(a) * 20) * R / 50 / ASPECT, (-Math.sin(a) * 22 + Math.cos(a) * 20) * R / 50, 1.1, rg(), 1.2, TINT.white, 0, true); }
+  }
+  for (let i = 0; i < 420; i++) { const a = rand(0, 6.283), v = rand(8, 60) * R / 50; bit(cx, cy, Math.cos(a) * v / ASPECT, Math.sin(a) * v, rand(0.7, 2), rg(), 1.4, pick([TINT.white, TINT.gold, 0]), 0, true); } for (let i = 0; i < 3; i++) { bang(cx, cy, 1, 44 - i * 6, 8); yield* wait(0.14); } yield* wait(2);
+}
+function* face() {                 // the rain has a face, and something to say
+  const S = Math.min(R * 0.4, C * ASPECT * 0.4), cx = C / 2, cy = R * 0.42, msg = phrase(Math.min(44, C - 8)); let t = 0, m = 0, eye = 0; const g = (v, c, w) => { const q = (v - c) / w; return Math.exp(-q * q); };
+  const H = (u, v) => { const a = Math.abs(u), w = 0.76 - 0.24 * smooth(0.05, 1, v), q = 1 - (u / w) ** 2 - v * v; if (q <= 0) return -1; return Math.sqrt(q) * 0.62 + 0.075 * g(v, -0.27, 0.07) * g(a, 0.27, 0.2) - 0.17 * g(a, 0.29, 0.13) * g(v, -0.11, 0.085) + 0.1 * g(a, 0.29, 0.1) * g(v, -0.1, 0.05) + (0.2 * smooth(-0.24, 0.18, v) * (1 - smooth(0.2, 0.28, v)) + 0.03) * g(u, 0, 0.065) * (v < 0.3 ? 1 : 0) + 0.09 * g(a, 0.08, 0.05) * g(v, 0.2, 0.05) + 0.05 * g(a, 0.42, 0.15) * g(v, 0.16, 0.15) - 0.05 * g(a, 0.3, 0.1) * g(v, 0.42, 0.14) + 0.07 * g(u, 0, 0.17) * g(v, 0.445 - m, 0.032) + 0.085 * g(u, 0, 0.14) * g(v, 0.54 + m, 0.038) - 0.04 * g(u, 0, 0.2) * g(v, 0.64 + m, 0.035) + 0.06 * g(u, 0, 0.15) * g(v, 0.77 + m * 0.5, 0.09); };
+  const T = 8 + msg.length * 0.075 + 4;
+  while (t < T) {
+    const dt = yield; t += dt; const k = smooth(0, 3.4, t) * (1 - smooth(T - 2.4, T, t)), talk = t > 5.5 ? Math.floor((t - 5.5) / 0.075) : 0, speaking = talk > 0 && talk < msg.length; m += ((speaking && msg[talk] !== ' ' ? 0.012 + 0.05 * hash(Math.floor(t * 9)) : 0) - m) * dt * 16; eye = smooth(4, 4.6, t) * (1 - smooth(T - 2.6, T - 2, t)) * ((t % 3.7) < 0.14 ? 0.1 : 1);
+    const nod = Math.sin(t * 0.7) * 0.05, e = 0.022;
+    for (let y = -Math.ceil(S); y <= S; y++) for (let x = -Math.ceil(S * 0.8 / ASPECT); x <= S * 0.8 / ASPECT; x++) {
+      const v = y / S, u = x * ASPECT / S + nod * (1 - v * v) * 0.3, h = H(u, v); if (h < 0) continue; const X = Math.round(cx + x), Y = Math.round(cy + y); if (X < 0 || X >= C || Y < 0 || Y >= R) continue; const i = Y * C + X, a = Math.abs(u) - 0.29, inEye = Math.hypot(a / 0.105, (v + 0.1) / (0.062 * eye + 0.001)) < 1 && eye > 0.2, mouth = m > 0.012 && Math.abs(u) < 0.13 && Math.abs(v - 0.492) < m * Math.sqrt(1 - (u / 0.13) ** 2);
+      const hx = H(u + e, v), hy = H(u, v + e), nx = hx < 0 ? 3 : (h - hx) / e, ny = hy < 0 ? 3 : (h - hy) / e, n = 1 / Math.sqrt(nx * nx + ny * ny + 1); let l = clamp((nx * -0.42 + ny * -0.45 + 0.8) * n, 0, 1); l = 0.07 + 1.1 * l ** 1.5; const rim = Math.max(0, 1 - h / 0.18) * 0.25; let tint = 0; if (mouth) l = 0.03; else if (inEye) { const p = Math.hypot(a * (u < 0 ? -1 : 1) - Math.sin(t * 0.9) * 0.03, v + 0.1); l = p < 0.02 ? 0.05 : p < 0.055 ? 1.5 : 1.1; tint = p < 0.05 ? TINT.gold : TINT.white; }
+      const fall = L0(i); DT[i] = Math.max(DT[i], 0.96 * k); OL[i] = 0; put(X, Y, near.G[i], (l + rim) * (0.86 + 0.32 * fall) * k, tint);
+    }
+    if (talk > 0) { const s = msg.slice(0, talk), q = 1 - smooth(T - 1.6, T, t), y = Math.min(R - 3, Math.round(cy + S + 2)); mask(cx - msg.length / 2 - 2, y - 1, msg.length + 4, 3, q); text(Math.round(cx - msg.length / 2), y, s, 1.25 * q, TINT.white); }
+  }
+}
+const L0 = i => Math.min(1, near.L[i]);
+const dragonHead = (rows, ang) => raster(rows, 1, (g, W, H) => {
+  g.translate(W / 2, H / 2); g.rotate(ang); if (Math.cos(ang) < 0) g.scale(1, -1); g.scale(W / 100, W / 100); g.lineCap = g.lineJoin = 'round'; const P = (c, ...p) => { g.fillStyle = c; g.beginPath(); for (let i = 0; i < p.length; i += 2) g.lineTo(p[i], p[i + 1]); g.closePath(); g.fill(); };
+  P('#999', -36, -14, -48, -30, -30, -22, -38, -42, -18, -24, -10, -20, -24, 16, -44, 20, -34, 8); g.strokeStyle = '#fff'; g.lineWidth = 5; g.beginPath(); g.moveTo(-8, -18); g.quadraticCurveTo(-18, -40, -40, -44); g.stroke(); g.beginPath(); g.moveTo(-2, -18); g.quadraticCurveTo(-8, -36, -24, -48); g.stroke();
+  P('#ddd', -26, -14, -4, -21, 12, -15, 34, -13, 46, -6, 46, 1, 20, 4, -2, 6, -26, 14); P('#888', -14, 9, 8, 8, 34, 12, 38, 16, 20, 21, -8, 18); P('#fff', 18, 4, 21, 10, 24, 4); P('#fff', 30, 3, 33, 9, 36, 3); P('#fff', 24, 12, 27, 6, 30, 12);
+  g.fillStyle = '#000'; g.beginPath(); g.arc(8, -9, 5, 0, 7); g.fill(); g.fillStyle = '#fff'; g.beginPath(); g.arc(9, -10, 2.4, 0, 7); g.fill(); g.fillStyle = '#000'; g.beginPath(); g.arc(40, -5, 1.8, 0, 7); g.fill(); g.strokeStyle = '#fff'; g.lineWidth = 2.6; g.beginPath(); g.moveTo(42, 0); g.quadraticCurveTo(46, 22, 24, 34); g.stroke();
+}, 0.3);
+function* dragon() {               // a very long dragon
+  world.hush = 0.5; const T = 27, HR = Math.max(10, R * 0.34), heads = [], N = 24, trail = [], n = 96, gap = 0.62 * R / 50, rad = R * 0.062, sg = pick([1, -1]); for (let i = 0; i < N; i++) heads.push(dragonHead(HR, i / N * 6.2832)); let t = 0, fireT = 0;
+  const W = C * ASPECT, path = u => [W * (0.5 + 0.62 * Math.sin(u * 0.42 - 1.75) * sg) , R * (0.47 + 0.27 * Math.sin(u * 1.02 + 0.6) + 0.06 * Math.sin(u * 2.3))]; let s = 0;
+  for (let i = 0; i < 700; i++) { const u = -7 + i * 0.01; trail.unshift(path(u)); }
+  while (t < T) {
+    const dt = yield; t += dt; const steps = 4; for (let e = 1; e <= steps; e++) trail.unshift(path((t - dt + dt * e / steps) * 0.92)); if (trail.length > 2600) trail.length = 2600; const k = smooth(0, 1, t) * (1 - smooth(T - 2, T, t));
+    const segs = []; let acc = 0, p = trail[0]; for (let i = 1; i < trail.length && segs.length < n; i++) { const q = trail[i]; acc += Math.hypot(q[0] - p[0], q[1] - p[1]); if (acc > gap * 1.5) { acc = 0; segs.push([q[0], q[1], Math.atan2(p[1] - q[1], p[0] - q[0])]); } p = q; }
+    for (let j = segs.length - 1; j >= 0; j--) {
+      const [x, y, a] = segs[j], f = j / n, r = rad * (f < 0.1 ? 0.75 + f * 2.5 : 1 - (f - 0.1) * 0.95) + 0.35, sx = Math.sin(a), cx = Math.cos(a), up = cx >= 0 ? 1 : -1; for (let v = -Math.ceil(r); v <= r; v++) for (let w = -Math.ceil(r / ASPECT); w <= r / ASPECT; w++) { const dx = w * ASPECT, q = Math.hypot(dx, v) / r; if (q > 1) continue; const side = (-dx * sx + v * cx) * up / r; lum(x / ASPECT + w, y + v, (0.3 + 0.75 * Math.sqrt(1 - q * q) - side * 0.3 + (j % 3 === 0 ? 0.25 : 0)) * k, side > 0.45 ? TINT.gold : j % 6 < 3 ? TINT.red : TINT.gold); }
+      if (j % 3 === 0 && f < 0.92) for (let e = 0; e < 2; e++) lum((x + sx * up * (r + e)) / ASPECT, y - cx * up * (r + e), 1.25 * k, TINT.gold);
+      if (j === 14 || j === 52) for (let e = 0; e < 5; e++) { const st = Math.sin(t * 5 + j) * 1.5; lum((x - sx * up * (r + e) + e * 0.4 * st) / ASPECT, y + cx * up * (r + e), 1.1 * k, TINT.red); }
+      if (j > n - 6) for (let e = -1; e <= 1; e++) lum((x - cx * 2 + sx * e * (n - j)) / ASPECT, y - sx * 2 + e * (6 - n + j) * 0.5, 1.1 * k, TINT.gold);
+    }
+    const [hx, hy] = trail[0], b = trail[Math.min(trail.length - 1, 26)], a = Math.atan2(hy - b[1], hx - b[0]), pic = heads[((Math.round(a / 6.2832 * N) % N) + N) % N]; for (const c of pic.cells) { const X = hx / ASPECT - pic.w / 2 + c.x, Y = hy - pic.h / 2 + c.y; lum(X, Y, (0.1 + c.v * 1.15) * k, c.v > 0.86 ? TINT.gold : TINT.red); }
+    fireT -= dt; if (fireT < -4.5 && hx > W * 0.2 && hx < W * 0.8) fireT = 1.5; if (fireT > 0) for (let i = 0; i < 12; i++) { const d = a + rand(-0.28, 0.28), v = rand(28, 48) * R / 50; bit((hx + Math.cos(a) * HR * 0.42) / ASPECT, hy + Math.sin(a) * HR * 0.42, Math.cos(d) * v / ASPECT, Math.sin(d) * v, rand(0.3, 0.95), pick(['*', '#', '%', '@', rg()]), 1.45, pick([TINT.gold, TINT.red, TINT.white]), -6); }
+  }
+}
+const PHONE = ['   .-------.   ', '  /_.-----._\\  ', '    / (@) \\    ', '   /_______\\   ', '  |=========|  ', '  |         |  '], PHONE2 = ['               ', '    .-----.    ', '    / (@) \\    ', '   /_______\\   ', '  |=========|  ', '  |         |  '];
+function* phone() {                // it is for you
+  world.hush = 0.6; const px = Math.round(C * 0.5), y = GR - 5, side = pick([-1, 1]); let t = 0, x = side < 0 ? -3 : C + 3, up = false;
+  const draw = ring => { ground(px, 44); stamp(px - 7 + (ring && Math.floor(t * 22) % 2 ? 1 : 0), y, up ? PHONE2 : PHONE, 1.25, ring ? TINT.red : 0); if (ring) { const f = Math.floor(t * 9) % 2; say(px + (f ? 9 : 10), y - 2, 'RING RING', TINT.red); for (const s of [-1, 1]) paint(px + s * (9 + f), y + 1, s < 0 ? '(' : ')', 1.2, TINT.red); } };
+  const ringing = () => t % 2.2 < 1.3;
+  while (t < 4.6) { const dt = yield; t += dt; if (ringing() && t % 2.2 < dt * 1.5) bang(px, y, 0.4, 26, 4); draw(ringing()); }
+  const stop = px + side * 10; while (Math.abs(x - stop) > 0.6) { const dt = yield; t += dt; x += Math.sign(stop - x) * Math.min(Math.abs(stop - x), dt * C * 0.24); draw(ringing()); man(x, GR, step3(t * 13)); }
+  up = true; const act = function* (s, pose, line, far) { for (let u = 0; u < s;) { const dt = yield; t += dt; u += dt; draw(false); man(x, GR, pose); paint(x - side * 2, GR - 2, 'c', 1.3, 0); for (let e = 0; e < 5; e++) paint(x - side * (3 + e), GR - 1 + Math.sin(e * 1.6 + t * 3) * 0.6, '~', 0.8, 0); if (line) say(side > 0 ? x + 3 : x - 2, GR - 4, line, TINT.white, side < 0); if (far) { const b = '#'.repeat(1 + Math.floor(t * 9) % 6); text(px - 3, y - 2, b, 1, TINT.gold); } } };
+  yield* act(1.6, 'stand', 'Hello?'); yield* act(2.4, 'stand', null, true); yield* act(1.8, 'stand', 'Uh-huh.'); yield* act(1.8, 'stand', null, true); yield* act(1.2, 'shrug', '...'); yield* act(3.4, 'wave0', "It's for you."); 
+  const art = MAN.stand, wx = px * 1; for (let j = 0; j < 3; j++) for (let i = 0; i < 3; i++) for (let e = 0; e < 14; e++) bit(x - 1 + i, GR - 2 + j, rand(-2, 2), -rand(8, 34) * R / 50, rand(0.8, 2.2), e ? rg() : art[j][i], 1.35, e % 3 ? 0 : TINT.white, 0, true); bang(x, GR - 1, 0.7, 24, 4);
+  for (let u = 0; u < 3.4;) { const dt = yield; t += dt; u += dt; draw(false); paint(x - side * 2, GR - 0 , 'c', 1.2, 0); if (u > 1.2) { const s = u < 2.2 ? 'click' : 'beep beep beep'; say(px + 9, y - 1, s, TINT.gold); } }
+}
+
 // ---------------------------------------------------------------- mouse
 // The Backgrounds app calls wallpaperMouse('move' | 'down' | 'leave', x, y), x and y from 0 to 1, while its
 // "React to the mouse" switch is on. In a browser, #mouse follows the real pointer instead.
@@ -916,13 +1348,16 @@ function mouseTick(dt) {
 }
 
 // ---------------------------------------------------------------- director
-const COMMON = { message: 10, bigword: 5, falling: 9, bubbles: 6, ascii: 6, picture: 9, rise: 5, rewind: 4, freeze: 4, shape: 6, rabbit: 4, umbrella: 5, clock: 4, snake: 4, blocks: 3, invaders: 3, flood: 4, fireworks: 4 };
-const RARE = { dejavu: 3, terminal: 3, tunnel: 3, whale: 2, spectrum: 2, eyes: 2 };
-const EVENTS = { message, bigword, falling, bubbles, ascii, picture, rise, rewind, freeze, shape, rabbit, umbrella, clock, snake, blocks, invaders, flood, fireworks, dejavu, terminal, tunnel, whale, spectrum, eyes };
-const ALL = Object.keys(EVENTS), SMALL = ['message', 'falling', 'rise', 'freeze', 'fireworks', 'spectrum'];       // fit any window
+const COMMON = { message: 14, bigword: 7, falling: 12, bubbles: 7, ascii: 7, picture: 10, rise: 5, rewind: 4, freeze: 4, shape: 6, rabbit: 4, umbrella: 5, clock: 4, snake: 4, blocks: 3, invaders: 3, flood: 4, fireworks: 4,
+  marquee: 5, popups: 4, loading: 4, bug: 4, chomp: 4, breakout: 4, life: 4, lightning: 4, wind: 4, snow: 4, fire: 4, lighthouse: 4, bounce: 4, equalizer: 4, tree: 4, train: 5, ducks: 4, tap: 4, rocket: 4, ufo: 4, jellyfish: 4 };
+const RARE = { dejavu: 3, terminal: 3, tunnel: 3, whale: 2, spectrum: 2, eyes: 2, door: 3, blackhole: 3, face: 3, dragon: 3, phone: 3 };
+const EVENTS = { message, bigword, falling, bubbles, ascii, picture, rise, rewind, freeze, shape, rabbit, umbrella, clock, snake, blocks, invaders, flood, fireworks,
+  marquee, popups, loading, bug, chomp, breakout, life, lightning, wind, snow, fire, lighthouse, bounce, equalizer, tree, train, ducks, tap, rocket, ufo, jellyfish,
+  dejavu, terminal, tunnel, whale, spectrum, eyes, door, blackhole, face, dragon, phone };
+const ALL = Object.keys(EVENTS), SMALL = ['message', 'falling', 'rise', 'freeze', 'fireworks', 'spectrum', 'lightning', 'marquee', 'life'];       // fit any window
 const GAP = { calm: [70, 160], busy: [4, 10] }[EVENTS_MODE] || [16, 38];
 const director = { cur: null, name: '', cool: FORCE ? 1.5 : EVENTS_MODE === 'calm' ? 25 : 7, last: [], idx: 0 };
-function calmDown() { Object.assign(world, { flow: 1, dir: 1, tint: 0, rainGain: 1, hush: 1, tintFn: null }); }
+function calmDown() { Object.assign(world, { flow: 1, dir: 1, tint: 0, rainGain: 1, hush: 1, tintFn: null, dry: false, slant: 0, lit: null }); }
 function direct(dt) {
   if (director.cur) {
     let r; try { r = director.cur.next(dt); } catch (e) { console.error('event ' + director.name, e); r = { done: true }; }
@@ -933,7 +1368,7 @@ function direct(dt) {
     else if (C < 56 || R < 24) name = pick(SMALL);
     else do name = weighted(chance(0.13) ? RARE : COMMON); while (director.last.includes(name));
     if (!EVENTS[name]) { director.cool = 1e9; return; }
-    director.last.push(name); if (director.last.length > 5) director.last.shift();
+    director.last.push(name); if (director.last.length > 16) director.last.shift();
     director.name = name; director.cur = EVENTS[name]();
     try { director.cur.next(0); } catch (e) { console.error('event ' + name, e); director.cur = null; calmDown(); }
   }
