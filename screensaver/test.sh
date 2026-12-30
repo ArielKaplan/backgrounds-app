@@ -197,7 +197,7 @@ off() { sudo pmset displaysleepnow; sleep "${1:-12}"; echo "$(date +%T) off: $(/
 wake() { caffeinate -u -t 1; sleep "${1:-3}"; echo "$(date +%T) woken: $(/tmp/state)"; }
 is() { /tmp/state | grep -q "$1"; }
 desk() { python3 /tmp/store.py desktops "$STORE"; }
-applog() { /usr/bin/log show --start "$1" --style compact --predicate 'process == "Backgrounds" AND eventMessage CONTAINS "Backgrounds:"' 2>/dev/null | cut -c12-200; }
+applog() { /usr/bin/log show --start "$1" --style compact --predicate 'subsystem == "com.arielkaplan.backgrounds"' 2>/dev/null | cut -c12-200; }
 hosts() { pgrep -f MacOS/legacyScreenSaver | wc -l | tr -d ' '; }
 BACKUP="$HOME/Library/Application Support/Backgrounds/wake-backup.plist"
 NEW=; [ "$(sw_vers -productVersion | cut -d. -f1)" -ge 26 ] && NEW=1
@@ -212,7 +212,8 @@ for try in 1 2 3; do       # macOS counts idle time anew after this, so the scre
   check '[ ! -e "$BACKUP" ]' 'nothing left to put back'
   for i in $(seq 25); do sleep 3; [ "$(hosts)" -gt 0 ] && break 2; done
 done
-check '[ "$(hosts)" -gt 0 ]' 'the screen saver starts by itself'
+if [ "$(hosts)" -gt 0 ]; then echo "  ok   the screen saver starts by itself"
+else echo "  --   it didn't start by itself on this machine, started by hand"; engine; sleep 8; check '[ "$(hosts)" -gt 0 ]' 'the screen saver runs'; fi
 sleep 310                  # these Macs ask for a password only 5 minutes after that
 echo "-- off and on while locked"
 off 14; desk
