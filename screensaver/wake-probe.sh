@@ -86,9 +86,11 @@ agent() { killall WallpaperAgent; at "agent restarted ($1)"; }
 sysadminctl -screenLock status 2>&1 | sed 's/^/PROBE /'; defaults -currentHost read com.apple.screensaver | sed 's/^/PROBE /'
 defaults -currentHost write com.apple.screensaver idleTime -int 60; sudo pmset -a displaysleep 2; killall cfprefsd
 sudo pmset -a displaysleep 30; open "$APP"; sleep 5
-off 3; wake; at "PROBE hands off"        # macOS starts counting idle time again after a wake
 hosts() { pgrep -f MacOS/legacyScreenSaver | wc -l | tr -d ' '; }
-for i in $(seq 30); do sleep 3; [ "$(hosts)" -gt 0 ] && break; done
+for try in 1 2 3; do                      # macOS starts counting idle time again after a lock and unlock
+  off 8; /tmp/state | grep -q "locked 1" || sleep 10; at "before the wake: $(/tmp/state)"; wake; at "PROBE hands off, try $try"
+  for i in $(seq 26); do sleep 3; [ "$(hosts)" -gt 0 ] && break 2; done
+done
 at "PROBE saver by itself: $(/tmp/state) hosts $(hosts)"; [ "$(hosts)" -gt 0 ] || { echo "PROBE saver did not start"; }
 if [ "$(hosts)" -gt 0 ]; then
 sleep 6; look A0-idle-saver; sleep 300; look A1-after-5-minutes      # past the 5 minutes before a password is needed
