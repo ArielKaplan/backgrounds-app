@@ -3,6 +3,14 @@
 Release notes for Backgrounds. The section for a version is shown in the app when that update is offered,
 so write it for users. Add a new section at the top before tagging a release.
 
+## 2.1.0
+- New wallpaper, Light Pegs: glowing colored pegs in a black board, like the toy. Twenty pictures build themselves peg by peg, from a sailboat and a hot-air balloon to a robot and a cat. They move for a while, then the pegs drop out and the next one begins. With 28 events and room for your own messages.
+- Circuit City is completely rebuilt. It is now a real circuit board, with chips, capacitors, solder and copper traces, laid out like a real city seen from above.
+  - Six cities: New York, London, Paris, Tokyo, San Francisco and Amsterdam, each on its own color of board, with its rivers, bridges, parks, landmarks and metro lines. It tours all six, or you can choose one in Settings.
+  - A display shows each city's local time.
+  - 27 events, some that only happen in one city: fog rolls into San Francisco, Big Ben strikes, and the Eiffel Tower sparkles.
+- Neon Signs is gone. Its folder moves to the Trash (Recycle Bin on Windows). If you changed it yourself, your copy stays. If it was your wallpaper, that screen now shows Aquarium.
+
 ## 2.0.0
 Eight new wallpapers in the spirit of Code Rain: dark, glowing, calm most of the time, and full of surprises. Each has 20 to 26 events that come and go, four rare ones, its own colors, and room for your own messages.
 - Split-Flap Board: an old departures board that clatters through odd destinations, messages, pictures and the time.

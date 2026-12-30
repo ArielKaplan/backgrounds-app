@@ -58,7 +58,7 @@ const MOUSE_CHECKS = {
   'Aquarium': ['', 'reef', 'kelp', 'deep', 'polar', 'mangrove'].map(e => [e && 'ecosystem=' + e, `visitors.length > 0 || !freeFish().length`, `world.food.length > 0`, `visitors.length === 0`]),
   'Noahs Ark': [['time=12:00&weather=clear', `!watchers().length || watchers().some(a => a.f === Math.sign(fromScreen(mouse.x, mouse.y)[0] - a.x))`, `world.items.some(i => i.mouse)`, `!mouse.on && !watchers().length`]],
   'Laser Lines': [['', `mouse.near > 0.5`, `land.rings.length > 0 && bits.length > 0`, `mouse.near < 0.05`]],
-  'Neon Signs': [['', `mouse.near > 0.5`, `sparks.length > 0`, `mouse.near < 0.05`]],
+  'Light Pegs': [['', `mouse.near > 0.5`, `dabs.length > 0`, `mouse.near < 0.05`]],
   'Constellations': [['', `mouse.near > 0.5`, `streaks.length > 0 && bits.length > 0`, `mouse.near < 0.05`]],
   'Radar Room': [['', `mouse.near > 0.5`, `pings.length > 0`, `mouse.near < 0.05`]],
   'Circuit City': [['', `mouse.near > 0.5`, `bits.length > 0 && pulses.length > 0`, `mouse.near < 0.05`]],

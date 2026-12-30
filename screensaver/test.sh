@@ -133,7 +133,7 @@ elif [ "$PART" = wallpapers ]; then
       F="$(saverlog "$T" | grep "| $n | your settings" | grep -oE "[0-9]+ fps" | tail -1)"; [ -n "$F" ] && break; echo "       $n: no answer, trying again"
     done
     [ "$n" = "Split-Flap Board" ] && { check '[ -n "$F" ] && [ "${F% fps}" -ge 10 ]' "$n: ${F:-not shown} (mostly still between messages)"; continue; }
-    case "$n" in Flow|"Code Rain"|"Laser Lines"|"Neon Signs"|Constellations|"Radar Room"|"Circuit City"|"Old Terminal"|"Pin Wall") [ -z "$WEBGL" ];; *) false;; esac && { check '[ -n "$F" ]' "$n: ${F:-never answered}"; echo "  --   $n: picture not checked (no WebGL on this machine)"; continue; }
+    case "$n" in Flow|"Code Rain"|"Laser Lines"|"Light Pegs"|Constellations|"Radar Room"|"Circuit City"|"Old Terminal"|"Pin Wall") [ -z "$WEBGL" ];; *) false;; esac && { check '[ -n "$F" ]' "$n: ${F:-never answered}"; echo "  --   $n: picture not checked (no WebGL on this machine)"; continue; }
     check '[ -n "$F" ] && [ "${F% fps}" -ge 10 ] && above "$M" 0' "$n: ${F:-not shown}, $M % changed in 2 s"
   done
 fi
