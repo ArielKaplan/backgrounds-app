@@ -50,17 +50,18 @@ sudo pmset -a displaysleep 1; sleep 2; echo "still blocking:"; pmset -g assertio
 mkdir -p "$(dirname "$CONFIG")"; echo '{"settings": {"wallpaper": "Room"}}' > "$CONFIG"
 defaults -currentHost write com.apple.screensaver idleTime -int 60
 START=$(date '+%Y-%m-%d %H:%M:%S')
-open "$APP" --args --screen-saver on; sleep 12; pkill -x Backgrounds; sleep 2
-if [ "$PART" = reset ]; then
-open "$APP" --args --lock; sleep 18; look A0-locked; pkill -x Backgrounds
-S=/tmp/sac
-off; wake; $S SACScreenSaverStopNow; $S SACScreenSaverStartNow; sleep 5; look R1-stop-start
-off; wake; $S SACScreenSaverStopNow; sleep 1.5; $S SACScreenSaverStartNow; sleep 5; look R2-stop-wait-start
-$S SACLockScreenImmediate; sleep 4; look R3-then-lock
-off; $S SACScreenSaverStopNow; sleep 1; wake; $S SACScreenSaverStartNow; sleep 5; look R4-stop-asleep
-off; wake; $S SACScreenSaverStopNow; sleep 1; engine; sleep 6; look R5-stop-engine
-off 5; $S SACScreenSaverStopNow; $S SACScreenSaverStartNow; sleep 4; wake; look R6-all-asleep
-else
+# a password of our own on this throwaway machine, so that signing in can be tried
+sudo dscl . -passwd "/Users/$USER" asdfgh; dscl . -authonly "$USER" asdfgh && echo "PROBE test password set"
+cat > /tmp/type.swift <<'EOT'
+import CoreGraphics
+import Foundation
+let src = CGEventSource(stateID: .hidSystemState)
+func key(_ code: CGKeyCode, _ text: String?) { for down in [true, false] { let e = CGEvent(keyboardEventSource: src, virtualKey: code, keyDown: down)!; if let t = text { let u = Array(t.utf16); e.keyboardSetUnicodeString(stringLength: u.count, unicodeString: u) }; e.post(tap: .cghidEventTap); usleep(40000) } }
+let codes: [Character: CGKeyCode] = ["a": 0, "s": 1, "d": 2, "f": 3, "g": 5, "h": 4]
+if CommandLine.arguments[1] == "move" { for i in 0..<30 { CGEvent(mouseEventSource: src, mouseType: .mouseMoved, mouseCursorPosition: CGPoint(x: 300 + i * 8, y: 300), mouseButton: .left)!.post(tap: .cghidEventTap); usleep(20000) } }
+else { for c in CommandLine.arguments[1] { key(codes[c]!, String(c)) }; if CommandLine.arguments.count > 2 { usleep(300000); key(36, nil) } }
+EOT
+swiftc -o /tmp/type /tmp/type.swift
 cat > /tmp/desk.py <<'PY'
 # the screen saver also as the desktop picture, on every display and Space
 import plistlib, os
@@ -72,26 +73,26 @@ def walk(x):
         if isinstance(v, dict): walk(v)
 walk(d); plistlib.dump(d, open(p, 'wb'), fmt=plistlib.FMT_BINARY); print('entries', n)
 PY
-python3 /tmp/desk.py; killall WallpaperAgent; sleep 15; pgrep -lf legacyScreenSaver; look D0-desktop
-open -a TextEdit; sleep 5; look D1-desktop-with-window
-/tmp/sac SACLockScreenImmediate; sleep 6; look D2-plain-lock; sleep 6
-off; wake; look D3-woken; sleep 5; look D4-later; off 30; wake; look D5-woken-again
-plutil -p "$HOME/Library/Application Support/com.apple.wallpaper/Store/Index.plist" | grep -i provider
-echo "PROBE cpu: $(ps -Ao pcpu,comm | grep -i 'legacyScreen\|WallpaperAgent\|WebContent' | tr '\n' ';')"
-# sign in by typing the password, as a person would
-cat > /tmp/type.swift <<'EOT'
-import CoreGraphics
+cat > /tmp/post.swift <<'EOT'
 import Foundation
-let src = CGEventSource(stateID: .hidSystemState)
-func key(_ code: CGKeyCode, _ text: String?) { for down in [true, false] { let e = CGEvent(keyboardEventSource: src, virtualKey: code, keyDown: down)!; if let t = text { let u = Array(t.utf16); e.keyboardSetUnicodeString(stringLength: u.count, unicodeString: u) }; e.post(tap: .cghidEventTap); usleep(40000) } }
-let codes: [Character: CGKeyCode] = ["a": 0, "s": 1, "d": 2, "f": 3, "g": 5, "h": 4]
-if CommandLine.arguments[1] == "move" { for i in 0..<30 { CGEvent(mouseEventSource: src, mouseType: .mouseMoved, mouseCursorPosition: CGPoint(x: 300 + i * 8, y: 300), mouseButton: .left)!.post(tap: .cghidEventTap); usleep(20000) } }
-else { for c in CommandLine.arguments[1] { key(codes[c]!, String(c)) }; if CommandLine.arguments.count > 2 { usleep(300000); key(36, nil) } }
+DistributedNotificationCenter.default().postNotificationName(Notification.Name(CommandLine.arguments[1]), object: nil, userInfo: nil, deliverImmediately: true); sleep(1)
 EOT
-swiftc -o /tmp/type /tmp/type.swift
-sudo sysadminctl -resetPasswordFor "$USER" -newPassword asdfgh 2>&1 | tail -2; sudo dscl . -authonly "$USER" asdfgh && echo "PROBE test password set"
-off; wake; /tmp/type move; sleep 2; look D6-mouse-moved; /tmp/type asdfgh; sleep 1; look D7-typed; /tmp/type "" enter; sleep 6; look D8-signed-in
-fi
+swiftc -o /tmp/post /tmp/post.swift
+STORE="$HOME/Library/Application Support/com.apple.wallpaper/Store/Index.plist"
+open "$APP" --args --screen-saver on; sleep 12; touch "$HOME/Pictures/Backgrounds/.diag"
+cp "$STORE" /tmp/normal.plist
+agent() { killall WallpaperAgent; at "agent restarted ($1)"; }
+open "$APP" --args --lock; sleep 18; look A0-locked
+# swap the picture while the display is off
+off 5; python3 /tmp/desk.py; agent swap; sleep 6; at "after swap: $(/tmp/state)"; wake; look S1-woken; sleep 8; look S2-later
+off; wake; look S3-woken-again
+/tmp/type move; sleep 2; look S4-mouse-moved; /tmp/type asdfgh; sleep 1; look S5-typed; /tmp/type "" enter; sleep 6; look S6-signed-in
+cp /tmp/normal.plist "$STORE"; agent restore; sleep 8; look S7-restored
+if /tmp/state | grep -q "locked 1"; then echo "PROBE still locked, so what follows starts locked"; fi
+# moving before the Mac locks: why does it stop, and what starts it again?
+python3 /tmp/desk.py; agent diag; sleep 14; look D0-desktop; /tmp/sac SACLockScreenImmediate; sleep 8; look D1-locked
+for r in activity order readd reload; do /tmp/post bgprobe.$r; sleep 5; look "D-$r"; done
+agent again; sleep 8; look D-agent
 echo "=== notifications"; cat /tmp/watch.txt | head -150
-echo "=== saver"; /usr/bin/log show --info --start "$START" --style compact --predicate 'subsystem == "com.arielkaplan.backgrounds.screensaver" AND process BEGINSWITH "legacyScreenSaver"' 2>/dev/null | cut -c12-230 | head -150
+echo "=== saver"; /usr/bin/log show --info --start "$START" --style compact --predicate 'subsystem == "com.arielkaplan.backgrounds.screensaver" AND process BEGINSWITH "legacyScreenSaver"' 2>/dev/null | cut -c12-300 | head -400
 echo "=== loginwindow"; /usr/bin/log show --start "$START" --style compact --predicate '(process == "loginwindow" OR process == "ScreenSaverEngine" OR process == "WallpaperAgent") AND (eventMessage CONTAINS[c] "screensaver" OR eventMessage CONTAINS[c] "screen saver" OR eventMessage CONTAINS[c] "display")' 2>/dev/null | cut -c12-330 | grep -v -i 'coreanim\|PMDisplaySleepIsBlocked\|SkyLight\|IOMobileFrame\|lifecycle action nothing\|No property\|updated in runtime\|AppExit\|TAL\]\|setState' | head -500

@@ -45,6 +45,30 @@ final class BackgroundsSaverView: ScreenSaverView, WKNavigationDelegate, WKScrip
         }
     }
 
+    // EXPERIMENT, to be removed: what a page that stopped moving looks like from inside, and what wakes it
+    private var diag: Timer?, diagFrames = 0.0, box: CALayer?, activity: NSObjectProtocol?
+    private func startDiag() {
+        guard diag == nil, FileManager.default.fileExists(atPath: Choice.home.appendingPathComponent("Pictures/Backgrounds/.diag").path) else { return }
+        for n in ["readd", "reload", "order", "activity"] { DistributedNotificationCenter.default().addObserver(self, selector: #selector(remedy(_:)), name: Notification.Name("bgprobe." + n), object: nil, suspensionBehavior: .deliverImmediately) }
+        diag = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
+            guard let self = self, let wv = self.webView else { return }
+            let w = self.window
+            let head = "win \(w?.isVisible ?? false) occl \(w?.occlusionState.rawValue ?? 0) hidden \(self.isHiddenOrHasHiddenAncestor) screen \(w?.screen != nil) level \(w?.level.rawValue ?? -1) alpha \(w?.alphaValue ?? -1)"
+            say("DIAG host alive %@", head)
+            wv.evaluateJavaScript("[window.__saverFrames, document.visibilityState, window.__t||(setInterval(function(){window.__t++},100),window.__t=1)].join(' ')") { v, e in say("DIAG page %@ %@", String(describing: v), e?.localizedDescription ?? "") }
+        }
+    }
+    @objc private func remedy(_ n: Notification) {
+        say("DIAG remedy %@", n.name.rawValue)
+        guard let wv = webView else { return }
+        switch n.name.rawValue {
+        case "bgprobe.readd": wv.removeFromSuperview(); addSubview(wv)
+        case "bgprobe.reload": if let c = choice { load(c) }
+        case "bgprobe.order": window?.orderFrontRegardless()
+        default: activity = ProcessInfo.processInfo.beginActivity(options: [.userInitiated, .latencyCritical], reason: "probe")
+        }
+    }
+
     deinit { DistributedNotificationCenter.default().removeObserver(self) }
 
     /// `isPreview` is unreliable on recent macOS versions; the little preview in System Settings is small.
@@ -64,6 +88,7 @@ final class BackgroundsSaverView: ScreenSaverView, WKNavigationDelegate, WKScrip
             guard let self = self, self.isAnimating, self.webView == nil else { return }
             Self.running += 1
             self.load(Choice.current(for: self.window?.screen))
+            self.startDiag()
         }
     }
 
@@ -88,6 +113,7 @@ final class BackgroundsSaverView: ScreenSaverView, WKNavigationDelegate, WKScrip
     }
 
     private func tearDown() {
+        diag?.invalidate(); diag = nil
         probe?.invalidate(); probe = nil
         label.removeFromSuperview()
         guard let wv = webView else { return }
