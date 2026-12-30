@@ -1,0 +1,530 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Radar Room Wallpaper</title>
+<script type="application/json" id="wallpaper-settings">
+{
+ "about": "Settings panel for the Backgrounds app. Each param is one #key=value option of this page.",
+ "name": "Radar Room",
+ "description": "A glowing radar sweep on a dark screen. Most of what it finds is ordinary. Some of it is very large, and some of it is a duck.",
+ "mouse": "The screen measures range and bearing to the pointer. Click to send a ping.",
+ "params": [
+  {"key": "color", "label": "Screen", "type": "select", "default": "green", "options": [["green", "Green"], ["amber", "Amber"], ["blue", "Blue"], ["red", "Red (submarine)"], ["white", "White"]]},
+  {"key": "where", "label": "Set up", "type": "select", "default": "coast", "options": [["coast", "On the coast"], ["sea", "Out at sea"], ["airport", "At an airport"], ["random", "Somewhere else each time"]]},
+  {"key": "messages", "label": "Your messages", "type": "text", "default": "", "placeholder": "Hi Sam|Call Mom|Go outside", "help": "Separate them with | . They are mixed in with the built-in ones."},
+  {"key": "only", "label": "Only my messages", "type": "toggle", "default": false, "help": "Leaves out the built-in messages."},
+  {"key": "events", "label": "Events", "type": "select", "default": "normal", "options": [["off", "Off"], ["calm", "Now and then"], ["normal", "Normal"], ["busy", "Often"]]},
+  {"key": "sweep", "label": "Sweep", "type": "range", "min": 2, "max": 14, "step": 0.5, "default": 6, "help": "Seconds for one turn."},
+  {"key": "panels", "label": "Readouts beside the screen", "type": "toggle", "default": true},
+  {"key": "clutter", "label": "Noise", "type": "range", "min": 0, "max": 2, "step": 0.1, "default": 1},
+  {"key": "glow", "label": "Glow", "type": "range", "min": 0, "max": 2, "step": 0.1, "default": 1},
+  {"key": "bright", "label": "Brightness", "type": "range", "min": 0.3, "max": 1.3, "step": 0.05, "default": 1, "help": "Turn down for a calmer desktop behind your icons."},
+  {"key": "event", "label": "Repeat one event", "type": "select", "group": "testing", "default": "", "options": [["", "Off (normal)"], ["note", "note"], ["flock", "flock"], ["giant", "giant"], ["saucer", "saucer"], ["duck", "duck"], ["paper", "paper"], ["submarine", "submarine"], ["storm", "storm"], ["thump", "thump"], ["pong", "pong"], ["snake", "snake"], ["runaway", "runaway"], ["backwards", "backwards"], ["sweethearts", "sweethearts"], ["cat", "cat"], ["clockscope", "clockscope"], ["race", "race"], ["landing", "landing"], ["creep", "creep"], ["fishing", "fishing"], ["kraken", "kraken (rare)"], ["zoomout", "zoomout (rare)"], ["dragon", "dragon (rare)"], ["mirror", "mirror (rare)"], ["all", "All, one after another"]]},
+  {"key": "speed", "label": "Time speed", "type": "range", "min": 0.25, "max": 10, "step": 0.25, "default": 1, "group": "testing", "help": "Runs time faster (for testing)."},
+  {"key": "debug", "label": "Debug overlay", "type": "toggle", "default": false, "group": "testing"}
+ ]
+}
+</script>
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #010403; }
+  canvas { width: 100vw; height: 100vh; display: block; }
+  #dbg { position: fixed; left: 8px; bottom: 8px; color: #fff; background: #000a; font: 12px monospace; padding: 3px 6px; }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<script>
+'use strict';
+/* =====================================================================
+   RADAR ROOM: the night shift, watching a green screen
+   Options (add to the end of the address, joined with &):
+     #color=green       green amber blue red white      #where=coast  coast sea airport random
+     #sweep=6           seconds for one turn      #panels=0  hides the readouts
+     #clutter=1  #glow=1
+     #messages=Hi|Yo    your own messages, separated by |      #only  leaves out the built-in ones
+     #events=normal     off calm normal busy      #bright=1
+     #event=name        test mode: repeat one event (or "all" to cycle through every event)
+     #speed=3           run time faster (for testing)      #debug  show the current event
+     #mouse             follow the pointer in a browser (in the app: Settings, General, "React to the mouse")
+   Events: note flock giant saucer duck paper submarine storm thump pong snake runaway backwards
+           sweethearts cat clockscope race landing creep fishing
+           rare: kraken zoomout dragon mirror
+   How it works: contacts move all the time, but like on a real radar you only see them when the sweep passes: echo()
+   leaves a picture of where they were, which fades until the next turn. Live things (words, games) draw every frame.
+   ===================================================================== */
+// ---------------------------------------------------------------- options and small helpers
+const params = new URLSearchParams(location.hash.slice(1));
+const num = (k, d, a, b) => { const v = parseFloat(params.get(k)); return isFinite(v) ? Math.min(b, Math.max(a, v)) : d; };
+const EVENTS_MODE = params.get('events') || 'normal', FORCE = params.get('event'), DEBUG = params.has('debug');
+const BRIGHT = num('bright', 1, 0.1, 2), TIME_SCALE = num('speed', 1, 0.05, 30), FPS = 30;
+const OWN = (params.get('messages') || '').split('|').map(s => s.trim()).filter(Boolean), ONLY = params.has('only') && OWN.length > 0;
+const TAU = Math.PI * 2, { sin, cos, abs, floor, round, ceil, min, max, hypot, atan2, sqrt } = Math;
+const rand = (a, b) => a + Math.random() * (b - a);
+const randi = (a, b) => floor(rand(a, b + 1));
+const pick = arr => arr[floor(Math.random() * arr.length)];
+const chance = p => Math.random() < p;
+const clamp = (v, a = 0, b = 1) => (v < a ? a : v > b ? b : v);
+const lerp = (a, b, k) => a + (b - a) * k;
+const smooth = (a, b, v) => { const t = clamp((v - a) / (b - a)); return t * t * (3 - 2 * t); };
+const inout = (t, T, a = 0.6, b = a) => smooth(0, a, t) * (1 - smooth(T - b, T, t));      // fades in, stays, fades out
+const back = k => { k = clamp(k); return 1 + 2.7 * (k - 1) ** 3 + 1.7 * (k - 1) ** 2; };   // overshoots a little
+const shuffle = a => { for (let i = a.length - 1; i > 0; i--) { const j = randi(0, i); [a[i], a[j]] = [a[j], a[i]]; } return a; };
+const hash = n => { const s = sin(n * 127.1) * 43758.5453; return s - floor(s); };
+const wob = (x, s = 0) => sin(x + s) * 0.5 + sin(x * 2.3 + s * 1.7) * 0.3 + sin(x * 4.1 + s * 3.1) * 0.2;
+function weighted(obj) {
+  const e = Object.entries(obj); let r = Math.random() * e.reduce((a, [, w]) => a + w, 0);
+  for (const [k, w] of e) if ((r -= w) < 0) return k;
+  return e[0][0];
+}
+const bag = list => { let b = []; return () => { if (!b.length) b = shuffle([...list]); return b.pop(); }; };   // everything once before anything twice
+const hsl = (h, s = 1, l = 0.55) => { const f = n => { const k = (n + (((h % 1) + 1) % 1) * 12) % 12; return l - s * min(l, 1 - l) * max(-1, min(k - 3, 9 - k, 1)); }; return [f(0), f(8), f(4)]; };
+const mix = (a, b, k) => a.map((v, i) => v + (b[i] - v) * k);
+const hex = (v, d) => { const m = /^#?([0-9a-f]{6})$/i.exec(v || ''); return m ? [0, 2, 4].map(i => parseInt(m[1].substr(i, 2), 16) / 255) : d; };
+const ownBag = bag(OWN);
+const message = builtin => ONLY || (OWN.length && chance(0.45)) ? ownBag() : builtin();   // one of yours, or one of ours
+const clock = () => { const d = new Date(); return { h: d.getHours(), m: d.getMinutes(), s: d.getSeconds(), text: d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }).toUpperCase().replace(/\s+/g, ' ') }; };
+
+// ---------------------------------------------------------------- events
+// An event is a generator; every frame it receives dt. over(3, fn) runs fn(k 0..1, seconds, dt) for 3 seconds.
+const world = { t: 0 };
+function* over(T, fn) { let t = 0; while (t < T) { const dt = yield; t += dt; fn(min(1, t / T), t, dt); } }
+function* wait(T) { let t = 0; while (t < T) t += yield; }
+const director = { cur: null, name: '', cool: FORCE ? 1.5 : EVENTS_MODE === 'calm' ? 25 : 7, last: [], idx: 0, common: {}, rare: {}, run: {}, calm() {}, fits: () => true };
+const GAP = { calm: [70, 160], busy: [4, 10] }[EVENTS_MODE] || [14, 32];
+function direct(dt) {
+  const D = director;
+  if (D.cur) {
+    let r; try { r = D.cur.next(dt); } catch (e) { console.error('event ' + D.name, e); r = { done: true }; }
+    if (r.done) { D.cur = null; D.name = ''; D.cool = FORCE ? 1.5 : rand(...GAP); D.calm(); }
+  } else if ((FORCE || EVENTS_MODE !== 'off') && (D.cool -= dt) <= 0) {
+    const all = Object.keys(D.run); let name, tries = 0;
+    if (FORCE) name = FORCE === 'all' ? all[D.idx++ % all.length] : FORCE;
+    else do name = weighted(chance(0.14) ? D.rare : D.common); while (tries++ < 200 && (D.last.includes(name) || !D.fits(name)));
+    if (!D.run[name]) { D.cool = 1e9; return; }
+    D.last.push(name); if (D.last.length > all.length * 0.5) D.last.shift();
+    D.name = name; D.cur = D.run[name]();
+    try { D.cur.next(0); } catch (e) { console.error('event ' + name, e); D.cur = null; D.calm(); }
+  }
+}
+
+// ---------------------------------------------------------------- mouse
+// The Backgrounds app calls wallpaperMouse('move' | 'down' | 'leave', x, y), x and y from 0 to 1, while its
+// "React to the mouse" switch is on. In a browser, #mouse follows the real pointer instead.
+const mouse = { on: false, fx: 0, fy: 0, x: 0, y: 0, still: 0, near: 0 };       // near: 0..1, eases in while the pointer is around
+window.wallpaperMouse = (type, fx, fy) => {
+  if (type === 'leave') { mouse.on = false; return; }
+  if (!mouse.on || type === 'move') mouse.still = 0;
+  Object.assign(mouse, { on: true, fx, fy, x: fx * W, y: fy * H });
+  if (type === 'down') mouseDown(mouse.x, mouse.y);
+};
+if (params.has('mouse')) {
+  for (const t of ['pointermove', 'pointerdown']) addEventListener(t, e => wallpaperMouse(t === 'pointerdown' ? 'down' : 'move', e.clientX / innerWidth, e.clientY / innerHeight));
+  document.addEventListener('pointerleave', () => wallpaperMouse('leave', 0, 0));
+}
+function mouseEase(dt) { mouse.still += dt; mouse.near += ((mouse.on && mouse.still < 5 ? 1 : 0) - mouse.near) * (1 - Math.exp(-dt * 4)); if (!mouse.on && mouse.near < 0.01) mouse.near = 0; }
+
+// ---------------------------------------------------------------- frame loop: 30 a second, simulated in small steps
+let dbg = null, lastFrame = 0;
+if (DEBUG) { dbg = document.createElement('div'); dbg.id = 'dbg'; document.body.append(dbg); }
+function frame(now) {
+  requestAnimationFrame(frame);
+  if (now - lastFrame < 1000 / FPS - 2) return;
+  let dt = min(0.1, (now - lastFrame) / 1000) * TIME_SCALE; lastFrame = now; const all = dt;
+  while (dt > 0) { update(min(dt, 0.05)); dt -= 0.05; }
+  render(all);
+  if (dbg) dbg.textContent = director.name || '-';
+}
+function start() { resize(); addEventListener('resize', resize); requestAnimationFrame(frame); }
+
+// ---------------------------------------------------------------- glowing lines (WebGL2)
+// Everything is drawn in units: the screen is H = 1000 high and W wide. Each line is one instanced quad and the shader
+// works out the distance to it, so lines and their glow are sharp at any size. Lines blend with MAX: joints don't flare.
+let W = 1600, H = 1000, S = 1;                                  // S: device pixels per unit
+const canvas = document.getElementById('c');
+const gl = canvas.getContext('webgl2', { antialias: false, alpha: false, powerPreference: 'low-power' });
+canvas.addEventListener('webglcontextlost', () => setTimeout(() => location.reload(), 1500));
+const LMAX = 40000, LF = 10, LB = new Float32Array(LMAX * LF), TMAX = 60000, TB = new Float32Array(TMAX * 6);
+let ln = 0, tn = 0, batches = [], M = null, GLOW = num('glow', 1, 0, 3), HOT = 0.55, FADE = 1;      // M: current transform, FADE: multiplies everything drawn
+const U = {}; let progs = {}, vaoL, vaoT, vaoN, bufL, bufT, lightTex, lightFB, bakeTex, bakeFB, LW = 1, LH = 1;
+const GLSL = `#version 300 es
+precision highp float;
+uniform vec2 res; uniform float px, time, glow, hot, bright; uniform vec4 v[6]; uniform sampler2D light, baked;
+float h21(vec2 p) { p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }
+float vn(vec2 p) { vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f); return mix(mix(h21(i), h21(i + vec2(1, 0)), f.x), mix(h21(i + vec2(0, 1)), h21(i + vec2(1, 1)), f.x), f.y); }
+float fbm(vec2 p) { float a = 0.5, s = 0.0; for (int i = 0; i < 5; i++) { s += a * vn(p); p = p * 2.03 + 17.3; a *= 0.5; } return s; }
+`;
+function program(vs, fs) {
+  const p = gl.createProgram();
+  for (const [t, s] of [[gl.VERTEX_SHADER, vs], [gl.FRAGMENT_SHADER, fs]]) { const x = gl.createShader(t); gl.shaderSource(x, GLSL + s); gl.compileShader(x); if (!gl.getShaderParameter(x, gl.COMPILE_STATUS) && !gl.isContextLost()) throw new Error(gl.getShaderInfoLog(x)); gl.attachShader(p, x); }
+  gl.linkProgram(p); const u = {}; for (const n of ['res', 'px', 'time', 'glow', 'hot', 'bright', 'v', 'light', 'baked', 'wide']) u[n] = gl.getUniformLocation(p, n);
+  return { p, u };
+}
+const FULL = 'out vec2 uv; void main() { vec2 p = vec2(gl_VertexID == 1 ? 3. : -1., gl_VertexID == 2 ? 3. : -1.); uv = p * 0.5 + 0.5; gl_Position = vec4(p, 0, 1); }';
+// bg: body of "vec3 bg(vec2 p, vec2 q)", p in units from the top left, q = 0..1; bake: the same, drawn once per window size
+function initLines(bg, bake) {
+  if (!gl) { document.body.style.background = '#04060c'; return false; }
+  progs.line = program(`layout(location=0) in vec4 s; layout(location=1) in vec2 wg; layout(location=2) in vec4 c; uniform float wide; out vec2 q; out vec4 col; flat out vec3 lw;
+    void main() { vec2 d = s.zw - s.xy; float l = length(d); vec2 t = l > 0.0001 ? d / l : vec2(1, 0), n = vec2(-t.y, t.x); float g = wide > 0.0 ? wide : wg.y, r = wg.x + g + px;
+      vec2 k = vec2(gl_VertexID & 1, gl_VertexID >> 1); q = vec2(mix(-r, l + r, k.x), mix(-r, r, k.y)); vec2 p = s.xy + t * q.x + n * q.y;
+      col = c; lw = vec3(l, wg.x, g); gl_Position = vec4(p / res * 2.0 - 1.0, 0, 1); gl_Position.y *= -1.0; }`,
+  `in vec2 q; in vec4 col; flat in vec3 lw; uniform float wide; out vec4 o;
+    void main() { float d = length(vec2(max(0.0, max(-q.x, q.x - lw.x)), q.y)), w = max(lw.y, px * 0.55), thin = min(1.0, lw.y / (px * 0.55)); float h = max(0.0, 1.0 - max(0.0, d - w) / (lw.z + 0.001));
+      if (wide > 0.0) { o = vec4(col.rgb * h * h * h * 0.2 * min(1.0, 0.03 + lw.x / 110.0) * min(1.0, 0.35 + lw.y * 0.25), 1); return; }
+      float core = smoothstep(w + px * 0.6, w - px * 0.6, d) * thin; float m = max(col.r, max(col.g, col.b));
+      o = vec4(mix(col.rgb, vec3(m), hot * core * col.a) * core + col.rgb * (h * h * h * 0.42 + h * h * h * h * h * h * 0.25) * glow * thin, 1); o.rgb *= bright; }`);
+  progs.tri = program('layout(location=0) in vec2 s; layout(location=1) in vec4 c; out vec4 col; void main() { col = c; gl_Position = vec4(s / res * 2.0 - 1.0, 0, 1); gl_Position.y *= -1.0; }', 'in vec4 col; out vec4 o; void main() { o = vec4(col.rgb * bright, col.a); }');
+  const page = body => program(FULL, `in vec2 uv; out vec4 o; vec3 bg(vec2 p, vec2 q) { ${body} } void main() { vec2 q = vec2(uv.x, 1.0 - uv.y); vec3 c = bg(q * res, q); o = vec4(c * bright + (h21(gl_FragCoord.xy * 0.731 + fract(time)) - 0.5) / 220.0, 1); }`);
+  progs.bg = page(bg); if (bake) progs.bake = page(bake);
+  vaoN = gl.createVertexArray();
+  vaoL = gl.createVertexArray(); gl.bindVertexArray(vaoL); bufL = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, bufL); gl.bufferData(gl.ARRAY_BUFFER, LB.byteLength, gl.DYNAMIC_DRAW);
+  for (let i = 0; i < 3; i++) { gl.enableVertexAttribArray(i); gl.vertexAttribDivisor(i, 1); }
+  vaoT = gl.createVertexArray(); gl.bindVertexArray(vaoT); bufT = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, bufT); gl.bufferData(gl.ARRAY_BUFFER, TB.byteLength, gl.DYNAMIC_DRAW);
+  gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 24, 0); gl.enableVertexAttribArray(1); gl.vertexAttribPointer(1, 4, gl.FLOAT, false, 24, 8);
+  return true;
+}
+function target(w, h) {
+  const t = gl.createTexture(), f = gl.createFramebuffer(); gl.bindTexture(gl.TEXTURE_2D, t); gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+  for (const [k, x] of [[gl.TEXTURE_MIN_FILTER, gl.LINEAR], [gl.TEXTURE_MAG_FILTER, gl.LINEAR], [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE]]) gl.texParameteri(gl.TEXTURE_2D, k, x);
+  gl.bindFramebuffer(gl.FRAMEBUFFER, f); gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, t, 0); gl.bindFramebuffer(gl.FRAMEBUFFER, null); return [t, f];
+}
+let VARS = new Float32Array(24);                                // v[0..5] in the background shader
+function use(p) {
+  gl.useProgram(p.p); const u = p.u; gl.uniform2f(u.res, W, H); gl.uniform1f(u.px, 1 / S); gl.uniform1f(u.time, world.t % 3600); gl.uniform1f(u.glow, GLOW); gl.uniform1f(u.hot, HOT); gl.uniform1f(u.bright, BRIGHT);
+  if (u.v) gl.uniform4fv(u.v, VARS); if (u.light) gl.uniform1i(u.light, 0); if (u.baked) gl.uniform1i(u.baked, 1); if (u.wide) gl.uniform1f(u.wide, 0);
+}
+function sizeLines() {                                          // returns false when nothing changed
+  if (!gl) return false;
+  const dpr = window.devicePixelRatio || 1, w = max(1, round(innerWidth * dpr)), h = max(1, round(innerHeight * dpr));
+  if (canvas.width === w && canvas.height === h && lightTex) return false;
+  canvas.width = w; canvas.height = h; S = h / H; W = w / S;
+  if (W < 620) { S = w / 620; W = 620; H = h / S; } else if (H !== 1000) { H = 1000; S = h / H; W = w / S; }        // very narrow windows
+  for (const t of [lightTex, bakeTex]) if (t) gl.deleteTexture(t); for (const f of [lightFB, bakeFB]) if (f) gl.deleteFramebuffer(f);
+  LW = max(8, round(w / 12)); LH = max(8, round(h / 12)); [lightTex, lightFB] = target(LW, LH);
+  if (progs.bake) { [bakeTex, bakeFB] = target(w, h); gl.bindFramebuffer(gl.FRAMEBUFFER, bakeFB); gl.viewport(0, 0, w, h); gl.disable(gl.BLEND); gl.bindVertexArray(vaoN); use(progs.bake); gl.uniform1f(progs.bake.u.bright, 1); gl.drawArrays(gl.TRIANGLES, 0, 3); gl.bindFramebuffer(gl.FRAMEBUFFER, null); }
+  return true;
+}
+function begin() { ln = tn = 0; batches = []; M = null; FADE = 1; }
+function batch(kind, at, n) { const b = batches[batches.length - 1]; if (b && b.kind === kind) b.n += n; else batches.push({ kind, at, n }); }
+// c = [r, g, b], a = brightness, g = how far it glows
+function line(x0, y0, x1, y1, w, c, a = 1, g = 14) {
+  if (ln >= LMAX || (a *= FADE) <= 0.003) return;
+  if (M) { const [m0, m1, m2, m3, m4, m5] = M, a0 = x0, a1 = x1; x0 = m0 * a0 + m2 * y0 + m4; y0 = m1 * a0 + m3 * y0 + m5; x1 = m0 * a1 + m2 * y1 + m4; y1 = m1 * a1 + m3 * y1 + m5; }
+  const r = w + g; if ((x0 < -r && x1 < -r) || (x0 > W + r && x1 > W + r) || (y0 < -r && y1 < -r) || (y0 > H + r && y1 > H + r)) return;
+  const i = ln * LF; LB[i] = x0; LB[i + 1] = y0; LB[i + 2] = x1; LB[i + 3] = y1; LB[i + 4] = w * 0.5; LB[i + 5] = g; LB[i + 6] = c[0] * a; LB[i + 7] = c[1] * a; LB[i + 8] = c[2] * a; LB[i + 9] = min(1, a);
+  batch('l', ln++, 1);
+}
+const dot = (x, y, r, c, a = 1, g = 14) => line(x, y, x, y, r * 2, c, a, g);
+function path(p, w, c, a = 1, g = 14, closed = false) { for (let i = 0; i + 3 < p.length; i += 2) line(p[i], p[i + 1], p[i + 2], p[i + 3], w, c, a, g); if (closed && p.length > 4) line(p[p.length - 2], p[p.length - 1], p[0], p[1], w, c, a, g); }
+function tri(x0, y0, x1, y1, x2, y2, c, a = 1) {
+  if (tn + 3 > TMAX) return; const A = a * (a < 1 ? FADE : 1);
+  for (let [x, y] of [[x0, y0], [x1, y1], [x2, y2]]) { if (M) [x, y] = [M[0] * x + M[2] * y + M[4], M[1] * x + M[3] * y + M[5]]; const i = tn++ * 6; TB[i] = x; TB[i + 1] = y; TB[i + 2] = c[0]; TB[i + 3] = c[1]; TB[i + 4] = c[2]; TB[i + 5] = A; }
+  batch('t', tn - 3, 3);
+}
+function fill(p, c, a = 1) { for (let i = 2; i + 3 < p.length; i += 2) tri(p[0], p[1], p[i], p[i + 1], p[i + 2], p[i + 3], c, a); }     // a fan: convex shapes, or shapes that see all of themselves from p[0]
+const box = (x, y, w, h, c, a = 1) => fill([x, y, x + w, y, x + w, y + h, x, y + h], c, a);
+function at(x, y, sx, sy, rot, fn) {                            // draws fn moved, scaled and turned
+  const o = M, k = cos(rot), q = sin(rot), n = [k * sx, q * sx, -q * sy, k * sy, x, y];
+  M = o ? [o[0] * n[0] + o[2] * n[1], o[1] * n[0] + o[3] * n[1], o[0] * n[2] + o[2] * n[3], o[1] * n[2] + o[3] * n[3], o[0] * x + o[2] * y + o[4], o[1] * x + o[3] * y + o[5]] : n; fn(); M = o;
+}
+function circle(x, y, r, n = 0, a0 = 0, a1 = TAU, ry = r) { n = n || max(10, min(90, ceil(sqrt(r) * 4 * abs(a1 - a0) / TAU))); const p = []; for (let i = 0; i <= n; i++) { const a = a0 + (a1 - a0) * i / n; p.push(x + cos(a) * r, y + sin(a) * ry); } return p; }
+const length = p => { let l = 0; for (let i = 0; i + 3 < p.length; i += 2) l += hypot(p[i + 2] - p[i], p[i + 3] - p[i + 1]); return l; };
+function trim(p, a, b) {                                        // the part of a path between fractions a and b of its length
+  const L = length(p), A = a * L, B = b * L, o = []; if (B <= A) return o; let l = 0;
+  for (let i = 0; i + 3 < p.length; i += 2) {
+    const d = hypot(p[i + 2] - p[i], p[i + 3] - p[i + 1]), k0 = clamp((A - l) / (d || 1)), k1 = clamp((B - l) / (d || 1)); 
+    if (l + d >= A && l <= B) { if (!o.length) o.push(lerp(p[i], p[i + 2], k0), lerp(p[i + 1], p[i + 3], k0)); o.push(lerp(p[i], p[i + 2], k1), lerp(p[i + 1], p[i + 3], k1)); }
+    l += d;
+  }
+  return o;
+}
+function along(p, k) { let l = clamp(k) * length(p); for (let i = 0; i + 3 < p.length; i += 2) { const dx = p[i + 2] - p[i], dy = p[i + 3] - p[i + 1], d = hypot(dx, dy); if (l <= d || i + 5 >= p.length) { const q = d ? min(1, l / d) : 0; return [p[i] + dx * q, p[i + 1] + dy * q, atan2(dy, dx)]; } l -= d; } return [p[0], p[1], 0]; }
+function soften(p, n = 2, closed = false) {                     // rounds the corners
+  for (; n > 0; n--) { const o = [], N = p.length / 2; if (!closed) o.push(p[0], p[1]); for (let i = 0; i < (closed ? N : N - 1); i++) { const j = (i + 1) % N, x0 = p[i * 2], y0 = p[i * 2 + 1], x1 = p[j * 2], y1 = p[j * 2 + 1]; if (closed || i > 0) o.push(lerp(x0, x1, 0.25), lerp(y0, y1, 0.25)); if (closed || i < N - 2) o.push(lerp(x0, x1, 0.75), lerp(y0, y1, 0.75)); } if (!closed) o.push(p[p.length - 2], p[p.length - 1]); p = o; }
+  if (closed) p = [...p, p[0], p[1]]; return p;
+}
+function present(withLight = false, wide = 150) {
+  if (!gl) return;
+  gl.bindBuffer(gl.ARRAY_BUFFER, bufL); gl.bufferSubData(gl.ARRAY_BUFFER, 0, LB, 0, ln * LF); gl.bindBuffer(gl.ARRAY_BUFFER, bufT); if (tn) gl.bufferSubData(gl.ARRAY_BUFFER, 0, TB, 0, tn * 6);
+  const lines = (from, n) => { gl.bindVertexArray(vaoL); gl.bindBuffer(gl.ARRAY_BUFFER, bufL); const o = from * LF * 4, st = LF * 4; gl.vertexAttribPointer(0, 4, gl.FLOAT, false, st, o); gl.vertexAttribPointer(1, 2, gl.FLOAT, false, st, o + 16); gl.vertexAttribPointer(2, 4, gl.FLOAT, false, st, o + 24); gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, n); };
+  if (withLight) {                                              // the light the lines throw on what is behind them, small and soft
+    gl.bindFramebuffer(gl.FRAMEBUFFER, lightFB); gl.viewport(0, 0, LW, LH); gl.clearColor(0, 0, 0, 1); gl.clear(gl.COLOR_BUFFER_BIT); gl.enable(gl.BLEND); gl.blendEquation(gl.FUNC_ADD); gl.blendFunc(gl.ONE, gl.ONE);
+    use(progs.line); gl.uniform1f(progs.line.u.wide, wide); if (ln) lines(0, ln); gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+  }
+  gl.viewport(0, 0, canvas.width, canvas.height); gl.disable(gl.BLEND); gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, bakeTex || null); gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, lightTex);
+  gl.bindVertexArray(vaoN); use(progs.bg); gl.drawArrays(gl.TRIANGLES, 0, 3); gl.enable(gl.BLEND);
+  for (const b of batches) {
+    if (b.kind === 'l') { use(progs.line); gl.blendEquation(gl.MAX); gl.blendFunc(gl.ONE, gl.ONE); lines(b.at, b.n); }
+    else { use(progs.tri); gl.blendEquation(gl.FUNC_ADD); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA); gl.bindVertexArray(vaoT); gl.drawArrays(gl.TRIANGLES, b.at, b.n); }
+  }
+}
+
+// ---------------------------------------------------------------- an alphabet made of strokes (pairs of x 0..4, y 0..6)
+const STROKES = { A: '0602204246 0444', B: '00063645443303 0030414233', C: '4130100105163645', D: '00062645412000', E: '40000646 0333', F: '400006 0333', G: '41301001051636454323', H: '0006 4046 0343', I: '2026', J: '4045361605', K: '0006 400346', L: '000646', M: '0600234046', N: '06004640', O: '100105163645413010', P: '06003041423303', Q: '100105163645413010 2446', R: '06003041423303 1346', S: '413010010213334445361605', T: '0040 2026', U: '000516364540', V: '002640', W: '0016233640', X: '0046 4006', Y: '002340 2326', Z: '00400646',
+  0: '100105163645413010', 1: '112026', 2: '01103041420646', 3: '0110304142334445361605 1333', 4: '36300444', 5: '400003334445361605', 6: '4130100105163645443303', 7: '004016', 8: '103041423344453616050413020110 1333', 9: '0516364541301001021343',
+  '.': '2626', ',': '2617', '!': '2024 2626', '?': '01103041422324 2626', "'": '2021', '-': '1333', ':': '2222 2525', '/': '0640', '&': '4611203104051644', '+': '1333 2224', '=': '1232 1434', '(': '30212536', ')': '10212516', '*': '2125 1234 1432', '#': '1016 3036 0242 0444', '%': '0640 0111 3545', '<': '311335', '>': '113315', '"': '1011 3031', '_': '0646', '\u00b0': '1020211110', '$': '413010010213334445361605 2026', '\u2665': '2603011021304143 26'.replace(' ', ''), '@': '342313143443413010010516364 5'.replace(' ', '') };
+const FONT = {}; for (const k in STROKES) { const st = STROKES[k].split(' ').map(s => [...s].map(Number)); let a = 9, b = 0; for (const s of st) for (let i = 0; i < s.length; i += 2) { a = min(a, s[i]); b = max(b, s[i]); } FONT[k] = { st: st.map(s => s.map((v, i) => i % 2 ? v / 6 : (v - a) / 6)), w: (b - a) / 6 }; }
+const letters = s => [...String(s).normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[\u2018\u2019]/g, "'").replace(/[\u201c\u201d]/g, '"').replace(/\u00df/g, 'ss').toUpperCase()];
+const wide = s => { let x = 0; for (const c of letters(s)) x += (FONT[c] ? FONT[c].w : 0.33) + 0.26; return max(0, x - 0.26); };       // width of a text of size 1
+// Strokes of a text as paths; y is the top. align 0 left, 0.5 centre, 1 right.
+function lettering(s, x, y, size, align = 0.5, round = 0) {
+  const out = []; let cx = x - wide(s) * size * align, i = 0;
+  for (const c of letters(s)) { const g = FONT[c]; if (g) for (const st of g.st) { let p = st.map((v, k) => k % 2 ? y + v * size : cx + v * size); if (round && p.length > 4) p = soften(p, round, p[0] === p[p.length - 2] && p[1] === p[p.length - 1] && !!(p.length -= 2)); p.ch = i; out.push(p); } cx += ((g ? g.w : 0.33) + 0.26) * size; i++; }
+  return out;
+}
+function text(s, x, y, size, w, c, a = 1, align = 0.5, g = 12) { for (const p of lettering(s, x, y, size, align)) path(p, w, c, a, g); }
+function wrap(s, most) { const out = ['']; for (const w of String(s).split(/\s+/)) { const l = out[out.length - 1]; if (l && (l + ' ' + w).length > most) out.push(w); else out[out.length - 1] = l ? l + ' ' + w : w; } return out; }
+const fit = (s, size, room) => min(size, room / max(0.5, wide(s)));                 // text size that fits in `room`
+
+// ---------------------------------------------------------------- creatures as line drawings
+// Each returns paths (closed ones have .closed) for a phase p (0..1 is one step), facing right, feet at y = 0, about 1 high.
+const shut = p => { p.closed = true; return p; };
+function leg(hx, hy, fx, fy, a, b, bend) {                     // two bones from hip to foot
+  let d = min(hypot(fx - hx, fy - hy), (a + b) * 0.999), t = atan2(fy - hy, fx - hx), k = Math.acos(clamp((a * a + d * d - b * b) / (2 * a * d || 1), -1, 1)) * bend;
+  return [hx, hy, hx + cos(t + k) * a, hy + sin(t + k) * a, hx + cos(t) * d, hy + sin(t) * d];
+}
+const KINDS = {   // body length, depth, leg length, neck length + angle, head, tail, ears ...
+  horse: { L: 0.95, B: 0.3, G: 0.55, N: 0.48, A: -0.95, D: 0.3, tail: 'hair', ear: 0.09, mane: 1 }, unicorn: { L: 0.95, B: 0.3, G: 0.55, N: 0.48, A: -0.95, D: 0.3, tail: 'hair', ear: 0.08, mane: 1, horn: 1 },
+  deer: { L: 0.72, B: 0.24, G: 0.52, N: 0.4, A: -1.1, D: 0.22, tail: 'stub', ear: 0.1, antlers: 1 }, giraffe: { L: 0.62, B: 0.27, G: 0.6, N: 0.95, A: -1.2, D: 0.22, tail: 'tuft', ear: 0.07, knobs: 1, spots: 1 },
+  elephant: { L: 0.95, B: 0.55, G: 0.42, N: 0.12, A: -0.5, D: 0.36, tail: 'tuft', trunk: 1, stout: 1 }, bear: { L: 0.9, B: 0.42, G: 0.36, N: 0.2, A: -0.35, D: 0.3, tail: 'stub', ear: 0.06, stout: 1, round: 1 },
+  cat: { L: 0.62, B: 0.2, G: 0.28, N: 0.13, A: -0.75, D: 0.2, tail: 'up', ear: 0.1, puff: 1 }, dog: { L: 0.66, B: 0.23, G: 0.36, N: 0.2, A: -0.8, D: 0.27, tail: 'wag', ear: -0.14 },
+  fox: { L: 0.66, B: 0.2, G: 0.3, N: 0.16, A: -0.6, D: 0.28, tail: 'brush', ear: 0.12 }, lion: { L: 0.85, B: 0.29, G: 0.38, N: 0.16, A: -0.75, D: 0.26, tail: 'tuft', ruff: 1 },
+  sheep: { L: 0.62, B: 0.36, G: 0.24, N: 0.1, A: -0.3, D: 0.22, tail: 'stub', ear: -0.09, wool: 1 }, bull: { L: 0.95, B: 0.42, G: 0.38, N: 0.18, A: -0.35, D: 0.3, tail: 'tuft', horns: 1, stout: 1 },
+};
+function beast(kind, p, run = 0, still = 0) {
+  const o = KINDS[kind], out = [], mv = 1 - still, bob = sin(p * TAU * 2) * 0.018 * mv - (run ? abs(sin(p * TAU)) * 0.1 * run : 0), y0 = -o.G + bob, L = o.L, B = o.B, tilt = run ? sin(p * TAU) * 0.07 * run : 0;
+  const hy = y0 + tilt * 0.5, sy = y0 - tilt * 0.5, an = o.A + (run ? 0.25 : 0) + sin(p * TAU * 2) * 0.04 * mv, nx = L * 0.92 + cos(an) * o.N, ny = sy - B * 0.72 + sin(an) * o.N, D = o.D, ha = o.trunk ? 0.5 : an < -0.8 ? 0.42 : 0.3, hx = nx + cos(ha) * D, hy2 = ny + sin(ha) * D;
+  const px = -sin(ha), py = cos(ha), hw = D * (o.round || o.trunk ? 0.42 : 0.3);
+  let body = [0, hy - B * 0.25, 0.03, hy - B * 0.85, 0.16 * L, hy - B, L * 0.5, (hy + sy) / 2 - B * (kind === 'elephant' ? 1.08 : 0.92), L * 0.82, sy - B * 0.95, nx - 0.02, ny - 0.03, nx + cos(ha) * D * 0.4, ny + sin(ha) * D * 0.35 - 0.01, hx - px * hw * 0.35, hy2 - py * hw * 0.35, hx + px * hw * 0.7, hy2 + py * hw * 0.7, nx + cos(ha) * D * 0.35 + px * hw * 1.25, ny + sin(ha) * D * 0.35 + py * hw * 1.25, L * 1.01, sy - B * 0.35, L * 0.9, sy + B * 0.08, L * 0.5, (hy + sy) / 2 + B * (o.stout ? 0.12 : 0), L * 0.18, hy - B * 0.02];
+  if (o.puff) { const cx = L * 1.02, cy = (hy + sy) / 2 - B * 1.12 + sin(p * TAU * 2) * 0.012 * mv, r = 0.135, e = (s, u) => [cx + s * r * 0.98, cy - r * 0.18, cx + s * r * 0.92, cy - r * 1.55, cx + s * r * 0.28, cy - r * 0.98]; out.push(shut(soften([0, hy - B * 0.25, 0.02, hy - B * 0.85, 0.14 * L, hy - B, L * 0.5, (hy + sy) / 2 - B * 0.88, L * 0.84, sy - B * 0.98, L * 1.06, sy - B * 0.7, L * 0.98, sy - B * 0.1, L * 0.86, sy + B * 0.06, L * 0.5, (hy + sy) / 2, L * 0.18, hy - B * 0.02], 2, true)), shut(circle(cx, cy, r, 22, 0, TAU, r * 0.88)), e(-1), e(1), [cx - 0.02, cy + 0.03, cx + 0.02, cy + 0.03, cx, cy + 0.05, cx - 0.02, cy + 0.03], circle(cx - r * 0.42, cy - 0.01, 0.012, 8), circle(cx + r * 0.42, cy - 0.01, 0.012, 8)); for (const s of [-1, 1]) for (const v of [-0.02, 0.03]) out.push([cx + s * r * 0.55, cy + 0.045, cx + s * r * 1.55, cy + 0.04 + v]); }
+  else if (o.wool) { const c = []; for (let i = 0; i < 44; i++) { const a = i / 44 * TAU, r = 1 + 0.07 * abs(sin(a * 5.5)); c.push(L * 0.46 + cos(a) * L * 0.56 * r, y0 - B * 0.45 + sin(a) * B * 0.66 * r); } out.push(shut(c), shut(soften([nx - 0.02, ny - 0.02, hx, hy2 - 0.05, hx + 0.02, hy2 + 0.05, nx + 0.03, ny + 0.16], 2, true))); } else out.push(shut(soften(body, 2, true)));
+  const foot = (hipx, hipy, ph, front) => { const c = (p + ph) % 1, sw = (run ? 0.34 : 0.17) * o.G / 0.5, lift = (run ? 0.2 : 0.1) * o.G / 0.5; const st = 0.55; const u = c < st ? c / st : (c - st) / (1 - st), fx = hipx + (c < st ? lerp(sw, -sw, u) : lerp(-sw, sw, u)) * mv + (front ? 0.02 : -0.01), fy = -(c < st ? 0 : sin(u * Math.PI) * lift) * mv + (run ? min(0, bob + 0.03) : 0); const g = leg(hipx, hipy, fx, fy, o.G * 0.56, o.G * 0.56, front ? -1 : 1); g.push(g[4] + 0.045, g[5]); return g; };
+  const q = run ? [0, 0.12, 0.5, 0.62] : [0, 0.5, 0.25, 0.75];
+  if (o.stout) for (const [x, ph, f] of [[0.12 * L, q[0], 0], [0.24 * L, q[1], 0], [0.76 * L, q[2], 1], [0.9 * L, q[3], 1]]) { const g = foot(x, (f ? sy : hy) + 0.02, ph, f), w = 0.055; out.push([g[0] - w, g[1], g[2] - w, g[3], g[4] - w, g[5], g[4] + w, g[5], g[2] + w, g[3], g[0] + w, g[1]]); }
+  else for (const [x, ph, f] of [[0.1 * L, q[0], 0], [0.17 * L, q[1], 0], [0.8 * L, q[2], 1], [0.88 * L, q[3], 1]]) out.push(foot(x, (f ? sy : hy) - B * 0.12, ph, f));
+  const sw = sin(p * TAU * (o.tail === 'wag' ? 3 : 1)), ty = hy - B * 0.75;
+  out.push(soften({ hair: [0.01, ty, -0.12, ty - 0.02 - run * 0.08, -0.2 - run * 0.14, ty + 0.16 - run * 0.14, -0.17 - run * 0.26, ty + 0.38 - run * 0.3 + sw * 0.04], stub: [0.01, ty, -0.05, ty - 0.05, -0.07, ty + 0.03], tuft: [0.01, ty, -0.09, ty + 0.1, -0.1 + sw * 0.06, ty + 0.32, -0.06 + sw * 0.1, ty + 0.37, -0.14 + sw * 0.1, ty + 0.38, -0.1 + sw * 0.06, ty + 0.32], up: [0.01, ty, -0.12, ty - 0.02, -0.14 + sw * 0.03, ty - 0.24, -0.05 + sw * 0.08, ty - 0.36], wag: [0.01, ty, -0.12 + sw * 0.02, ty - 0.12, -0.12 + sw * 0.07, ty - 0.27], brush: [0.01, ty, -0.16, ty + 0.0 + sw * 0.03, -0.42, ty - 0.1 + sw * 0.06, -0.5, ty - 0.02 + sw * 0.06, -0.34, ty + 0.1 + sw * 0.04, -0.08, ty + 0.1, 0.01, ty + 0.05] }[o.tail], 2));
+  const ex = nx + 0.01, ey = ny - 0.03;
+  if (o.puff) { out.eye = [L * 1.02 + 0.057, (hy + sy) / 2 - B * 1.12 - 0.01]; out.top = [L * 1.02, (hy + sy) / 2 - B * 1.12 - 0.135]; return out; }
+  if (o.ear > 0) for (const d of [0, 0.075]) out.push(o.round ? circle(ex + d, ey - 0.02, o.ear * 0.8, 10, Math.PI, TAU) : [ex + d - 0.03, ey + 0.02, ex + d - 0.02, ey - o.ear, ex + d + 0.035, ey + 0.01]); else if (o.ear < 0) out.push(soften([ex + 0.02, ey + 0.03, ex - 0.06, ey + 0.02, ex - 0.07, ey - o.ear + 0.02, ex + 0.01, ey - o.ear, ex + 0.05, ey + 0.05], 1));
+  if (o.mane) out.push(soften([L * 0.78, sy - B * 0.97, L * 0.86, sy - B * 1.05 - o.N * 0.2, nx - 0.13 - run * 0.05, ny + 0.12, nx - 0.09 - run * 0.05, ny - 0.04, nx + 0.03, ny - 0.03], 2));
+  if (o.horn) out.push([nx + 0.05, ny - 0.01, nx + 0.17, ny - 0.27, nx + 0.1, ny + 0.02]);
+  if (o.antlers) for (const d of [-0.02, 0.05]) out.push([ex + d, ey, ex + d - 0.06, ey - 0.17, ex + d + 0.02, ey - 0.32], [ex + d - 0.035, ey - 0.1, ex + d + 0.06, ey - 0.18], [ex + d - 0.05, ey - 0.18, ex + d - 0.14, ey - 0.28]);
+  if (o.knobs) out.push([ex, ey, ex - 0.02, ey - 0.09], [ex + 0.05, ey, ex + 0.04, ey - 0.09]);
+  if (o.spots) for (const [u, v] of [[0.25, 0.5], [0.5, 0.65], [0.72, 0.45], [0.45, 0.3]]) out.push(shut([L * u - 0.05, y0 - B * v, L * u, y0 - B * v - 0.05, L * u + 0.05, y0 - B * v + 0.01, L * u, y0 - B * v + 0.05]));
+  if (o.horns) out.push(soften([ex - 0.02, ey, ex + 0.02, ey - 0.12, ex + 0.14, ey - 0.14], 1), soften([ex + 0.06, ey + 0.02, ex + 0.12, ey - 0.08, ex + 0.24, ey - 0.08], 1));
+  if (o.ruff) { const c = []; for (let i = 0; i <= 22; i++) { const a = i / 22 * TAU, r = i % 2 ? 0.2 : 0.26; c.push(nx + 0.03 + cos(a) * r, ny + 0.05 + sin(a) * r); } out.push(shut(c)); }
+  if (o.trunk) out.push(soften([hx, hy2 - 0.05, hx + 0.12, hy2 + 0.12, hx + 0.09 + sw * 0.03, hy2 + 0.33, hx + 0.16 + sw * 0.06, hy2 + 0.44, hx + 0.24 + sw * 0.06, hy2 + 0.4], 2), soften([hx - 0.02, hy2 + 0.08, hx + 0.08, hy2 + 0.2, hx + 0.2, hy2 + 0.16], 1), shut(soften([nx - 0.02, ny - 0.02, nx - 0.2, ny - 0.02 + sw * 0.02, nx - 0.24, ny + 0.2, nx - 0.1, ny + 0.32, nx + 0.03, ny + 0.16], 2, true)));
+  const e = [nx + cos(ha) * D * 0.42 + px * hw * 0.3, ny + sin(ha) * D * 0.42 + py * hw * 0.3]; out.eye = e; out.nose = [hx, hy2]; out.top = [nx, ny]; return out;
+}
+function person(p, pose = 'walk') {                             // 1 high
+  const w = pose === 'walk' ? 1 : 0, r = pose === 'run' ? 1 : 0, m = w + r, s = sin(p * TAU), bob = -abs(cos(p * TAU)) * 0.02 * m, hy = -0.46 + bob + (pose === 'sit' ? 0.24 : 0), lean = r * 0.12 + w * 0.02, nx = lean, ny = hy - 0.3, out = [];
+  const step = ph => { const c = (p + ph) % 1, st = 0.55, u = c < st ? c / st : (c - st) / (1 - st), R = r ? 0.27 : 0.17; return c < st ? [lerp(R, -R, u), 0] : [lerp(-R, R, u), -sin(u * Math.PI) * (r ? 0.2 : 0.08)]; };
+  const L = ([x, y], b = -1) => { const g = leg(0, hy, x, y, 0.24, 0.24, b); g.push(g[4] + 0.06, g[5]); return g; };
+  if (m) out.push(L(step(0)), L(step(0.5))); else if (pose === 'sit') out.push([0, hy, 0.2, hy - 0.02, 0.22, 0, 0.28, 0], [0, hy, 0.17, hy + 0.01, 0.17, 0, 0.23, 0]); else if (pose === 'dance') out.push(L([0.1 + s * 0.06, min(0, s * 0.08)]), L([-0.1 + s * 0.06, min(0, -s * 0.08)], 1)); else out.push(L([0.07, 0]), L([-0.05, 0]));
+  out.push([0, hy, nx, ny]); const A = (x, y, b) => leg(nx, ny + 0.03, nx + x, ny + 0.03 + y, 0.16, 0.16, b);
+  if (m) out.push(A(s * (0.17 + r * 0.06), 0.24 - r * 0.08, 1), A(-s * (0.17 + r * 0.06), 0.24 - r * 0.08, 1)); else if (pose === 'wave') out.push(A(0.13 + s * 0.05, -0.24, -1), A(-0.06, 0.28, 1)); else if (pose === 'dance') out.push(A(0.2, -0.12 - s * 0.14, 1), A(-0.2, -0.12 + s * 0.14, -1)); else if (pose === 'point') out.push(A(0.29, -0.1, 1), A(-0.06, 0.28, 1)); else if (pose === 'hold') out.push(A(0.25, 0.06, -1), A(0.23, 0.1, -1)); else if (pose === 'cheer') out.push(A(0.12, -0.26 + s * 0.02, -1), A(-0.12, -0.26 - s * 0.02, 1)); else out.push(A(0.08, 0.27, 1), A(-0.06, 0.28, 1));
+  out.push(shut(circle(nx + lean * 0.3 + 0.01, ny - 0.115, 0.085, 14))); out.hand = out[3].slice(-2); out.head = [nx, ny - 0.2]; return out;
+}
+function bird(p, glide = 0) { const f = sin(p * TAU) * (1 - glide) + glide * 0.35, w = (z, d) => soften([0.02 + d, -0.02, -0.02 + d, -0.2 * f * z, -0.12 + d, -0.42 * f * z + 0.04, -0.3 + d, -0.5 * f * z + 0.12, -0.12 + d, -0.14 * f * z + 0.03, -0.14 + d, 0.02], 2);
+  return [shut(soften([0.36, -0.04, 0.24, -0.1, 0.1, -0.06, -0.12, -0.02, -0.34, -0.03, -0.3, 0.05, -0.08, 0.08, 0.12, 0.05, 0.24, 0], 2, true)), w(1, 0.08), w(0.92, 0.18), [0.34, -0.06, 0.43, -0.03, 0.34, -0.01]]; }
+function swan(p) { const o = bird(p); o[0] = shut(soften([-0.42, 0.0, -0.28, -0.08, 0.05, -0.08, 0.3, -0.07, 0.62, -0.1, 0.72, -0.12, 0.8, -0.08, 0.7, -0.05, 0.4, 0.0, 0.2, 0.07, -0.1, 0.1], 2, true)); o[3] = [0.79, -0.09, 0.87, -0.05, 0.77, -0.05]; return o; }
+function whale(p) { const s = sin(p * TAU) * 0.09, o = [shut(soften([0.98, -0.12, 0.9, -0.3, 0.6, -0.4, 0.2, -0.36, -0.3, -0.2 + s * 0.3, -0.72, -0.12 + s, -0.98, -0.3 + s * 1.8, -1.08, -0.28 + s * 1.8, -0.9, -0.08 + s * 1.3, -1.06, 0.1 + s * 1.8, -0.96, 0.12 + s * 1.8, -0.7, 0.0 + s, -0.2, 0.1 + s * 0.2, 0.4, 0.14, 0.82, 0.08, 0.96, 0], 2, true)), soften([0.98, -0.1, 0.7, -0.06, 0.55, -0.14], 1), soften([0.3, 0.06, 0.16, 0.26 + s, 0.04, 0.28 + s, 0.12, 0.08], 1)]; for (let i = 0; i < 4; i++) o.push(soften([0.84 - i * 0.02, 0.02 + i * 0.025, 0.5, 0.05 + i * 0.022, 0.24 + i * 0.05, 0.05 + i * 0.015], 1)); o.eye = [0.6, -0.17]; return o; }
+function fish(p) { const s = sin(p * TAU) * 0.1; const o = [shut(soften([0.5, 0, 0.3, -0.17, 0, -0.21, -0.3, -0.08 + s * 0.4, -0.55, -0.22 + s, -0.47, 0 + s, -0.55, 0.2 + s, -0.3, 0.08 + s * 0.4, 0, 0.2, 0.3, 0.16], 2, true)), soften([0.12, -0.2, -0.02, -0.32, -0.16, -0.17], 1), soften([0.22, -0.13, 0.15, 0, 0.22, 0.13], 1), soften([0.08, 0.03, -0.06, 0.1, -0.05, 0]) ]; o.eye = [0.35, -0.04]; return o; }
+function rabbit(p) { const j = max(0, sin(p * TAU)) * 0.3, s = cos(p * TAU) * (j > 0 ? 1 : 0), y = -j; const o = [shut(soften([-0.3, y - 0.1, -0.28, y - 0.32, -0.05, y - 0.42, 0.14, y - 0.36, 0.2, y - 0.46, 0.32, y - 0.5, 0.45, y - 0.4, 0.42, y - 0.31, 0.26, y - 0.27, 0.2, y - 0.1, -0.05, y - 0.05], 2, true)), soften([0.24, y - 0.48, 0.12 - s * 0.06, y - 0.7, 0.1 - s * 0.1, y - 0.86, 0.22 - s * 0.05, y - 0.72, 0.3, y - 0.5], 2), soften([0.3, y - 0.49, 0.26 - s * 0.05, y - 0.74, 0.29 - s * 0.08, y - 0.88, 0.36 - s * 0.03, y - 0.72, 0.36, y - 0.48], 2), soften([-0.2, y - 0.12, -0.24 - s * 0.1, y - 0.03 + max(0, s) * 0.08, -0.02 - s * 0.24, y + s * 0.07, 0.04 - s * 0.24, y], 1), [0.16, y - 0.14, 0.2 + s * 0.14, y - s * 0.04, 0.26 + s * 0.14, y - s * 0.04], shut(circle(-0.33, y - 0.18, 0.06, 10))]; o.eye = [0.34, y - 0.42]; return o; }
+function butterfly(p) { const k = 0.35 + 0.65 * abs(sin(p * TAU / 2)), o = [[0, -0.2, 0, 0.18], soften([0, -0.2, 0.05, -0.32, 0.12, -0.36], 1), soften([0, -0.2, -0.05, -0.32, -0.12, -0.36], 1)]; for (const s of [-1, 1]) o.push(shut(soften([0, -0.1, 0.18 * s * k, -0.42, 0.42 * s * k, -0.4, 0.4 * s * k, -0.12, 0.1 * s * k, 0.02], 2, true)), shut(soften([0, 0.02, 0.22 * s * k, 0.02, 0.32 * s * k, 0.22, 0.16 * s * k, 0.36, 0.02 * s * k, 0.12], 2, true))); return o; }
+function ufo(p) { const o = [shut(circle(0, 0, 0.5, 32, 0, TAU, 0.13)), circle(0, -0.06, 0.24, 16, Math.PI, TAU, 0.24), circle(0, 0.03, 0.34, 20, 0.2, Math.PI - 0.2, 0.13)]; o.lamps = [0, 1, 2, 3, 4].map(i => { const a = 0.35 + i * 0.61; return [cos(a) * 0.42, sin(a) * 0.09 + 0.01]; }); return o; }
+function rocket() { return [shut(soften([0, -0.6, 0.14, -0.38, 0.16, -0.05, 0.12, 0.2, -0.12, 0.2, -0.16, -0.05, -0.14, -0.38], 2, true)), shut(circle(0, -0.22, 0.065, 12)), [0.14, 0.02, 0.28, 0.2, 0.27, 0.34, 0.11, 0.2], [-0.14, 0.02, -0.28, 0.2, -0.27, 0.34, -0.11, 0.2], [-0.13, -0.38, 0.13, -0.38]]; }
+const FIG = { person, bird, swan, whale, fish, rabbit, butterfly, ufo, rocket }; for (const k in KINDS) FIG[k] = (p, run, still) => beast(k, p, run, still);
+function sketch(paths, w, c, a = 1, g = 12) { for (const p of paths) path(p, w, c, a, g, p.closed); if (paths.eye) dot(paths.eye[0], paths.eye[1], w * 0.8, c, a, g); }      // use inside at(): widths stay in units
+
+const SCREENS = { green: [0.2, 1, 0.5], amber: [1, 0.66, 0.16], blue: [0.3, 0.75, 1], red: [1, 0.22, 0.16], white: [0.8, 0.92, 0.95] }, INK = SCREENS[params.get('color')] || SCREENS.green;
+const HI = mix(INK, [1, 1, 1], 0.35), ALERT = params.get('color') === 'red' ? [1, 0.75, 0.3] : [1, 0.3, 0.2], WARM = params.get('color') === 'amber' ? [1, 0.95, 0.7] : [1, 0.82, 0.35];
+const TURN = num('sweep', 6, 1, 30), CLUTTER = num('clutter', 1, 0, 4), PANELS = params.get('panels') !== '0' && params.get('panels') !== 'false';
+let where = params.get('where') || 'coast'; if (where === 'random') where = pick(['coast', 'sea', 'airport']);
+HOT = 0.25;
+const NOTES = bag(['ALL QUIET', 'NOTHING TO REPORT', 'YOU ARE THE GREEN DOT', 'COFFEE IS READY', 'IT WAS A GOOSE', 'GOOD NIGHT SHIFT', 'STILL HERE', 'BLIP', 'PLEASE WAVE', 'WE SEE YOU', 'NOT A DRILL (A HAMMER)', 'KEEP LOOKING', 'IT IS PROBABLY FINE', 'HELLO OUT THERE', 'MIND THE WHALE', 'ROGER THAT']);
+const msg = () => message(NOTES);
+
+// ---------------------------------------------------------------- the scope
+let R = 400, CX = 800, CY = 480, sideW = 0;
+const scope = { a: -Math.PI / 2, v: 1, vTo: 1, dim: 1, dimTo: 1, glitch: 0, tilt: 0, zoom: 1, land: 1 };
+let echoes = [], contacts = [], pings = [], bits = [], coast = [], logs = [], seen = 0;
+const TAILN = 96;
+const inside = (x, y, m = 0) => hypot(x - CX, y - CY) < R - m;
+const pol = (a, r) => [CX + cos(a) * r * R, CY + sin(a) * r * R];       // a: angle on the screen, r: 0..1 of the range
+const sweepHit = (x, y, da) => { const q = ((scope.a - atan2(y - CY, x - CX)) % TAU + TAU) % TAU; return q < da; };   // passed over just now
+const bearing = (x, y) => (round((atan2(y - CY, x - CX) + Math.PI / 2) / TAU * 360) + 360) % 360, range = (x, y) => (hypot(x - CX, y - CY) / R * 40).toFixed(0);
+function clip(x0, y0, x1, y1) { const r = R - 5, ax = x0 - CX, ay = y0 - CY, bx = x1 - CX, by = y1 - CY, A = hypot(ax, ay) < r, B = hypot(bx, by) < r; if (A && B) return [x0, y0, x1, y1]; const dx = bx - ax, dy = by - ay, a = dx * dx + dy * dy, b = 2 * (ax * dx + ay * dy), c = ax * ax + ay * ay - r * r, D = b * b - 4 * a * c; if (D <= 0 || !a) return null; const s = sqrt(D), t0 = max(0, (-b - s) / (2 * a)), t1 = min(1, (-b + s) / (2 * a)); return t0 >= t1 ? null : [x0 + dx * t0, y0 + dy * t0, x0 + dx * t1, y0 + dy * t1]; }
+const seg = (x0, y0, x1, y1, w, c, a, g = 9) => { const q = clip(x0, y0, x1, y1); if (q) line(...q, w, c, a, g); };
+const trace = (p, w, c, a, g = 9, closed = false) => { for (let i = 0; i + 3 < p.length; i += 2) seg(p[i], p[i + 1], p[i + 2], p[i + 3], w, c, a, g); if (closed) seg(p[p.length - 2], p[p.length - 1], p[0], p[1], w, c, a, g); };
+const words = (s, x, y, size, w, c, a = 1, al = 0.5) => { for (const p of lettering(s, x, y, size, al)) trace(p, w, c, a, 9); };
+// Turns a drawing (paths around 0,0) into paths on the screen.
+const place = (paths, x, y, sx, sy = abs(sx), rot = 0) => { const c = cos(rot), s = sin(rot); return paths.map(p => { const o = p.map((v, i) => i % 2 ? y + p[i - 1] * sx * s + v * sy * c : x + v * sx * c - p[i + 1] * sy * s); if (p.closed) o.push(o[0], o[1]); return o; }); };
+const echo = (o) => echoes.push({ t: 0, life: TURN * 1.05, a: 1, ...o });
+const blob = (x, y, r, a = 1, c = INK) => echo({ dots: [[x, y, r]], a, c });
+function log(s) { const n = clock(); logs.push({ s: String(s).toUpperCase(), h: String(n.h).padStart(2, '0') + ':' + String(n.m).padStart(2, '0'), n: 0 }); if (logs.length > 9) logs.shift(); }
+// A drawing appears bit by bit as the sweep passes over it: call every frame while it is there.
+function painted(paths, dt, a = 1, c = INK, w = 2.4) { const da = scope.v * dt / TURN * TAU + 0.002, hit = []; for (const p of paths) for (let i = 0; i + 3 < p.length; i += 2) { const mx = (p[i] + p[i + 2]) / 2, my = (p[i + 1] + p[i + 3]) / 2; if (sweepHit(mx, my, da)) hit.push([p[i], p[i + 1], p[i + 2], p[i + 3]]); } if (hit.length) echo({ segs: hit, a, c, w }); }
+const finely = (paths, step = 14) => paths.map(p => { const o = [p[0], p[1]]; for (let i = 0; i + 3 < p.length; i += 2) { const n = max(1, ceil(hypot(p[i + 2] - p[i], p[i + 3] - p[i + 1]) / step)); for (let j = 1; j <= n; j++) o.push(lerp(p[i], p[i + 2], j / n), lerp(p[i + 1], p[i + 3], j / n)); } return o; });
+
+// ---------------------------------------------------------------- what is out there
+const PLACES = {
+  coast: () => { const o = [], a0 = rand(0, TAU); for (let i = -30; i <= 30; i++) { const v = i / 30, u = 0.52 + 0.1 * sin(v * 5 + a0) + 0.05 * sin(v * 13 + a0 * 2) + 0.022 * sin(v * 31); o.push(u, v * 1.02); } return [rot2(o, a0), rot2(island(-0.42, 0.34, 0.09), a0), rot2(island(-0.1, -0.52, 0.055), a0)]; },
+  sea: () => [island(rand(-0.6, 0.6), -0.6, 0.1), island(0.62, rand(0, 0.5), 0.07), island(-0.55, 0.45, 0.13), island(-0.5, -0.3, 0.04)],
+  airport: () => { const a = rand(0, TAU); return [rot2([-0.2, -0.02, 0.2, -0.02, 0.2, 0.02, -0.2, 0.02, -0.2, -0.02], a), rot2([-0.16, 0.05, 0.12, 0.13, 0.11, 0.16, -0.17, 0.08, -0.16, 0.05], a), rot2([-0.75, 0, -0.24, 0], a), rot2([0.24, 0, 0.75, 0], a), rot2([-0.7, 0.05, -0.7, -0.05], a), rot2([0.7, 0.05, 0.7, -0.05], a)]; },
+};
+const rot2 = (p, a) => p.map((v, i) => i % 2 ? p[i - 1] * sin(a) + v * cos(a) : v * cos(a) - p[i + 1] * sin(a));
+const island = (x, y, r) => { const o = [], k = rand(0, 99); for (let i = 0; i <= 18; i++) { const a = i / 18 * TAU, q = r * (1 + 0.28 * sin(a * 2 + k) + 0.17 * sin(a * 5 + k * 2)); o.push(x + cos(a) * q, y + sin(a) * q); } return o; };
+const NAMES = ['KA', 'NO', 'TU', 'BE', 'ZI', 'LO', 'RA', 'MU', 'PO', 'VE'], call = ship => !ship ? pick(NAMES) + pick(NAMES)[0] + ' ' + randi(10, 999) : pick(['MV ', 'SS ', 'FV ']) + pick(['WANDA', 'LUCKY', 'BISCUIT', 'SEA CHEESE', 'KNOT NOW', 'PICKLE', 'MARGE', 'BOATY', 'PEARL', 'TUESDAY', 'ANCHOVY', 'DAISY', 'NO WORRIES']);
+function traffic() { const a = rand(0, TAU), far = 1.04, b = a + Math.PI + rand(-0.9, 0.9), ship = where !== 'airport' && chance(0.6); const [x, y] = pol(a, far), [ex, ey] = pol(b, far), d = hypot(ex - x, ey - y), v = ship ? rand(5, 9) : rand(15, 26); return { x, y, vx: (ex - x) / d * v, vy: (ey - y) / d * v, ship, name: call(ship), alt: randi(20, 390), id: 0, t: 0 }; }
+function drawContacts(dt) {
+  const da = scope.v * dt / TURN * TAU + 0.002; if (contacts.length < 5 && chance(dt * 0.06)) contacts.push(traffic());
+  for (const c of contacts) { c.t += dt; c.x += c.vx * dt; c.y += c.vy * dt; if (sweepHit(c.x, c.y, da) && inside(c.x, c.y, 8)) { if (!c.id) { c.id = ++seen; if (!director.cur || chance(0.3)) log((c.ship ? 'SHIP ' : 'PLANE ') + c.name); } const a = atan2(c.vy, c.vx), p = c.ship ? [[-1, 0, -0.6, 0.45, 0.6, 0.45, 1, 0, -1, 0]] : [[1, 0, -0.8, 0, -1, -0.35, -1, 0.35, -0.8, 0], [0.35, 0, -0.3, -0.8], [0.35, 0, -0.3, 0.8]]; echo({ paths: place(p, c.x, c.y, 12, 12, c.ship ? 0 : a), c: HI, a: 0.95, w: 2, tag: [c.name, c.ship ? round(hypot(c.vx, c.vy) * 1.6) + ' KN' : 'FL' + String(c.alt).padStart(3, '0')], x: c.x, y: c.y, vx: c.vx, vy: c.vy }); } }
+  contacts = contacts.filter(c => hypot(c.x - CX, c.y - CY) < R * 1.08);
+  if (CLUTTER && chance(dt * 9 * CLUTTER)) { const r = sqrt(Math.random()) * 0.96, a = scope.a - rand(0, da); const [x, y] = pol(a, r); echo({ dots: [[x, y, rand(0.8, 2)]], a: rand(0.12, 0.4), life: TURN * rand(0.3, 0.8), c: INK }); }
+  if (CLUTTER && where !== 'airport') for (let i = 0; i < 2; i++) if (chance(dt * 16 * CLUTTER)) { const [x, y] = pol(scope.a - rand(0, da), Math.random() ** 2 * 0.2); echo({ dots: [[x, y, rand(0.8, 1.6)]], a: rand(0.15, 0.5), life: TURN * 0.5, c: INK }); }
+  painted(coast, dt, 0.5 * scope.land, INK, 2.2);
+}
+function drawEchoes(dt) {
+  echoes = echoes.filter(e => (e.t += dt * max(0.3, scope.v)) < e.life); if (echoes.length > 1500) echoes.splice(0, echoes.length - 1500);
+  for (const e of echoes) { const k = 1 - e.t / e.life, a = e.a * (0.22 * k + 0.78 * k ** 3) * scope.dim * (e.t < 0.12 ? 1.5 : 1), c = e.c || INK, g = 5 + 13 * k ** 4;
+    if (e.dots) for (const [x, y, r] of e.dots) if (inside(x, y, r + 3)) dot(x, y, r * (0.8 + 0.2 * k), c, a, g); if (e.paths) for (const p of e.paths) trace(p, e.w || 2.2, c, a, g); if (e.segs) for (const s of e.segs) seg(s[0], s[1], s[2], s[3], e.w || 2.2, c, a, g);
+    if (e.tag && inside(e.x, e.y, 60)) { const s = e.x > CX + R * 0.45 ? -1 : 1, al = s > 0 ? 0 : 1; seg(e.x + 9 * s, e.y - 9, e.x + 20 * s, e.y - 20, 1, c, a * 0.8, 3); words(e.tag[0], e.x + 24 * s, e.y - 30, 12.5, 1.15, c, a * 0.95, al); if (e.tag[1]) words(e.tag[1], e.x + 24 * s, e.y - 11, 10, 1, c, a * 0.75, al); if (e.vx) seg(e.x, e.y, e.x + e.vx * 1.7, e.y + e.vy * 1.7, 1, c, a * 0.5, 3); } }
+}
+function drawScope(dt) {
+  scope.v += (scope.vTo - scope.v) * (1 - Math.exp(-dt * 2.5)); scope.dim += (scope.dimTo - scope.dim) * (1 - Math.exp(-dt * 3)); scope.a = (scope.a + scope.v * dt / TURN * TAU) % TAU; const d = scope.dim;
+  for (let i = 1; i <= 4; i++) path(circle(CX, CY, R * i / 4), 1, INK, (i === 4 ? 0.55 : 0.17) * d, 4); path(circle(CX, CY, R + 13), 1.2, INK, 0.28, 4);
+  for (let i = 0; i < 6; i++) { const a = i / 6 * Math.PI, c = cos(a) * R, s = sin(a) * R; line(CX - c, CY - s, CX + c, CY + s, 0.9, INK, (i % 3 ? 0.07 : 0.17) * d, 3); }
+  for (let i = 0; i < 72; i++) { const a = i / 72 * TAU - Math.PI / 2, l = i % 6 ? 6 : 13; line(CX + cos(a) * (R + 13), CY + sin(a) * (R + 13), CX + cos(a) * (R + 13 - l), CY + sin(a) * (R + 13 - l), 1, INK, i % 6 ? 0.3 : 0.7, 3); if (i % 6 === 0) text(String(i * 5).padStart(3, '0'), CX + cos(a) * (R + 34), CY + sin(a) * (R + 30) - 7, 13, 1.1, INK, 0.55, 0.5, 4); }
+  if (abs(scope.v) > 0.01) { const s = Math.sign(scope.v); line(CX, CY, CX + cos(scope.a) * R, CY + sin(scope.a) * R, 2, HI, 0.95 * d, 13); } dot(CX, CY, 3, HI, d, 12);
+}
+function drawPings(dt) { pings = pings.filter(p => (p.r += p.v * dt) < R * 2.2 && (p.a -= dt * p.fade) > 0); for (const p of pings) trace(circle(p.x, p.y, p.r, 60), 2, p.c || HI, p.a, 14); }
+const ping = (x, y, o) => pings.push({ x, y, r: 4, v: 210, a: 0.9, fade: 0.5, ...o });
+const spark = (x, y, n, v, c = HI, life = 0.9) => { for (let i = 0; i < n; i++) { const a = rand(0, TAU), q = rand(0.2, 1) * v; bits.push({ x, y, vx: cos(a) * q, vy: sin(a) * q, c, t: 0, life: life * rand(0.5, 1.2) }); } };
+
+// ---------------------------------------------------------------- the readouts on both sides
+const side = { l: 0, r: 0, alarm: 0, temp: [], wave: rand(0, 99), cup: 1 };
+const label = (s, x, y, size, a = 0.6, al = 0, c = INK) => text(s, x, y, size, max(1, size / 13), c, a, al, 4);
+function drawPanels(dt) {
+  if (sideW < 120) return; const w = min(270, sideW - 60), xl = (sideW - w) / 2, xr = W - (sideW + w) / 2, y0 = CY - R * 0.86, a = 0.85, n = clock(), z = clamp(w / 21, 9, 12.5);
+  const frame_ = (x, y, h, t) => { path([x, y + 10, x, y, x + 10, y], 1.3, INK, 0.5, 4); path([x + w - 10, y, x + w, y, x + w, y + 10], 1.3, INK, 0.5, 4); path([x, y + h - 10, x, y + h, x + 10, y + h], 1.3, INK, 0.5, 4); path([x + w - 10, y + h, x + w, y + h, x + w, y + h - 10], 1.3, INK, 0.5, 4); label(t, x + 14, y - 5, 10.5, 0.75); };
+  frame_(xl, y0, 128, 'LOCAL TIME'); { const s = n.text, q = fit(s, 40, w - 40); text(s, xl + w / 2, y0 + 34, q, 2.4, HI, a, 0.5, 9); label('SECTOR ' + (where === 'airport' ? '7 AIRPORT' : where === 'sea' ? '4 OPEN SEA' : '2 COAST'), xl + 18, y0 + 98, z, 0.6); }
+  const y1 = y0 + 168, lh = z * 2.05, h1 = lh * 9 + 40; frame_(xl, y1, h1, 'LOG'); logs.forEach((l, i) => { l.n = min(l.s.length, l.n + dt * 26); const k = i === logs.length - 1 ? 0.95 : 0.35 + 0.4 * i / logs.length; label(l.h, xl + 16, y1 + 24 + i * lh, z * 0.88, k * 0.7); const s = l.s.slice(0, floor(l.n)), q = min(z, (w - 32 - z * 4.7) / max(1, wide(l.s))); label(s, xl + 16 + z * 4.7, y1 + 24 + i * lh, q, k, 0, HI); });
+  const y2 = y1 + h1 + 40; if (y2 + 100 < CY + R) { frame_(xl, y2, 100, 'SIGNAL'); const p = []; for (let i = 0; i <= 60; i++) { const u = i / 60, k = side.alarm > 0 ? 2.1 : 1; p.push(xl + 14 + u * (w - 28), y2 + 50 + wob(u * 22 - world.t * 5, 3) * 20 * k * (0.5 + 0.5 * sin(u * 9 + world.t)) + (hash(floor(world.t * 20) + i) - 0.5) * 5 * CLUTTER); } path(p, 1.5, HI, 0.8, 7); }
+  frame_(xr, y0, 128, 'TARGETS'); text(String(contacts.length).padStart(2, '0'), xr + 20, y0 + 32, 46, 2.8, HI, a, 0, 9); label('IN RANGE', xr + w - 16, y0 + 36, z * 0.95, 0.7, 1); label('TODAY ' + seen, xr + w - 16, y0 + 66, z * 0.95, 0.55, 1); label('BRG ' + String((round((scope.a + Math.PI / 2) / TAU * 360) + 720) % 360).padStart(3, '0'), xr + 22, y0 + 102, z * 0.95, 0.6);
+  const y3 = y0 + 168; frame_(xr, y3, 178, 'STATUS'); const st = [['POWER', 1], ['ANTENNA', scope.v !== 0], ['HEATING', 0], ['BISCUITS', hash(floor(world.t / 90)) > 0.3], ['ALARM', side.alarm > 0]]; st.forEach(([s, on], i) => { const yy = y3 + 26 + i * 29; label(s, xr + 44, yy, z, 0.65); const al = s === 'ALARM', c = al ? ALERT : HI, k = al ? (on && floor(world.t * 4) % 2 ? 1 : 0.12) : on ? 0.9 : 0.14; dot(xr + 24, yy + 6, 5, c, k, k > 0.5 ? 18 : 3); label(al ? (on ? 'YES' : 'NO') : on ? 'OK' : 'NO', xr + w - 18, yy, z, 0.5, 1); });
+  const y4 = y3 + 218; if (y4 + 150 < CY + R + 20) { frame_(xr, y4, 150, 'NIGHT SHIFT'); mug(xr + w * 0.3, y4 + 112, 1); const zz = world.t % 40 > 26; label(side.note || (zz ? 'Z Z Z' : 'ON DUTY'), xr + w * 0.52, y4 + 62, z, 0.7); label('CUP ' + side.cup, xr + w * 0.52, y4 + 90, z * 0.85, 0.45); }
+  if (side.alarm > 0) side.alarm -= dt;
+}
+function mug(x, y, a) { path(soften([x - 26, y - 44, x - 24, y - 4, x - 14, y, x + 14, y, x + 24, y - 4, x + 26, y - 44, x - 26, y - 44], 1), 1.8, INK, 0.8 * a, 6); path(soften([x + 26, y - 36, x + 42, y - 34, x + 42, y - 12, x + 24, y - 12], 2), 1.8, INK, 0.8 * a, 6); for (let i = 0; i < 3; i++) { const p = []; for (let j = 0; j <= 8; j++) p.push(x - 12 + i * 12 + sin(j * 0.9 + world.t * 1.6 + i) * 3.5, y - 52 - j * 3.6); path(p, 1.2, INK, 0.4 * a, 5); } }
+
+// ---------------------------------------------------------------- events
+const cross = (T, r = 1.12) => { const a = rand(0, TAU), b = a + Math.PI + rand(-0.5, 0.5), p = pol(a, r), q = pol(b, r); return { a: atan2(q[1] - p[1], q[0] - p[0]), at: k => [lerp(p[0], q[0], k), lerp(p[1], q[1], k)] }; };
+const seenAt = (x, y, dt) => sweepHit(x, y, scope.v * dt / TURN * TAU + 0.002);
+const turns = n => n * TURN / max(0.5, scope.vTo);
+function* note() {                 // a message, painted by the sweep
+  const s = msg(), rows = wrap(s, 12), size = min(R * 0.27, ...rows.map(r => fit(r, R * 0.27, R * 1.42)), R * 1.1 / (rows.length * 1.55)), P = finely(rows.flatMap((r, i) => lettering(r, CX, CY - rows.length * size * 0.76 + i * size * 1.55 + size * 0.15, size)), 9); scope.land = 0.25; log('INCOMING MESSAGE'); yield* over(turns(3) + 0.5, (k, t, dt) => painted(P, dt, 1, HI, 3.4)); scope.land = 1; yield* wait(turns(0.6));
+}
+function* flock() {                // it was geese
+  const n = randi(9, 15), T = 26, c = cross(), gx = cos(c.a), gy = sin(c.a); log('MANY SMALL TARGETS'); side.alarm = 5; let told = 0; yield* over(T, (k, t, dt) => { const [x, y] = c.at(k); for (let i = 0; i < n; i++) { const r = ceil(i / 2), s = i % 2 ? 1 : -1, wx = x - gx * r * 21 - gy * s * r * 15 + sin(t + i) * 3, wy = y - gy * r * 21 + gx * s * r * 15 + cos(t * 1.2 + i) * 3; if (seenAt(wx, wy, dt)) { if (told) echo({ paths: place(bird((t + i * 0.2) % 1), wx, wy, 30 * (gx < 0 ? -1 : 1), 30), a: 1, c: HI, w: 1.8 }); else blob(wx, wy, 4, 1, HI); } } if (k > 0.3 && !told) { told = 1; log('CORRECTION: GEESE'); } if (k > 0.45 && told === 1) { told = 2; const [hx, hy] = c.at(k); echo({ tag: ['HONK', ''], x: hx, y: hy, c: HI, a: 1, life: TURN * 1.3 }); } });
+}
+function* giant() {                // something very large and slow
+  const kind = pick(['whale', 'whale', 'fish', 'swan']), T = 34, c = cross(T, 1.45), d = cos(c.a) < 0 ? -1 : 1, s = kind === 'whale' ? R * 0.62 : R * 0.9; log('LARGE CONTACT'); yield* wait(2); log('VERY LARGE CONTACT'); side.alarm = 7; let m = 0; yield* over(T, (k, t, dt) => { const [x, y] = c.at(k); painted(finely(place(FIG[kind](t * 0.12 % 1), x, y, s * d, s, clamp(sin(c.a) * 0.35 * d, -0.4, 0.4)), 11), dt, 1, HI, 3); if (k > 0.42 && !m) { m = 1; log(kind === 'whale' ? 'IT IS A WHALE' : kind === 'fish' ? 'BIG ONE. BRING BREAD' : 'WHO FEEDS THE SWAN'); } if (kind === 'whale' && t % 8 < dt) ping(x + d * s * 0.5, y, { v: 90, fade: 0.3, a: 0.6 }); });
+}
+function* saucer() {               // it does not fly like the others
+  let [x, y] = pol(rand(0, TAU), 1), jumps = 9, a = 0; log('FAST MOVER'); side.alarm = 9; for (let i = 0; i < jumps; i++) { const [nx, ny] = i === jumps - 1 ? pol(rand(0, TAU), 1.3) : pol(rand(0, TAU), rand(0.15, 0.8)), ox = x, oy = y; yield* over(0.22, k => { x = lerp(ox, nx, k); y = lerp(oy, ny, k); seg(ox, oy, x, y, 2.5, HI, 0.8, 16); }); blob(ox, oy, 2, 0.5); const calm = i === 5; if (i === 3) log('THAT IS NOT A GOOSE'); yield* over(calm ? 5.5 : rand(0.8, 1.5), (k, t) => { const u = ufo(0); for (const p of place(u, x, y + sin(t * 4) * 3, 62, 62)) trace(p, 2, HI, scope.dim, 12); u.lamps.forEach(([p, q], j) => { if ((floor(t * 6) + j) % 3 === 0) dot(x + p * 62, y + q * 62, 3, WARM, 1, 12); }); if (calm && t > 0.6) words(t < 3 ? 'ARE YOU A RADAR' : 'COOL', x, y - 62, 17, 1.5, HI, 1); }); } log('CONTACT LOST. RELIEVED'); yield* wait(1);
+}
+function* duck() {                 // the lost duck
+  const T = 30, D = shut([-0.62, -0.12, -0.3, 0.0, 0.08, -0.06, 0.04, -0.36, 0.24, -0.54, 0.44, -0.4, 0.42, -0.14, 0.44, 0.16, 0.1, 0.36, -0.36, 0.32]), k0 = pick([1, -1]); let ang = rand(0, TAU), x = CX + cos(ang) * R * 0.75, y = CY + sin(ang) * R * 0.75, st = 0; log('SMALL SLOW TARGET'); let told = 0; yield* over(T, (k, t, dt) => { ang += dt * 0.26 * k0; const r = R * (0.72 - 0.5 * smooth(0.1, 0.8, k)); x = CX + cos(ang) * r; y = CY + sin(ang) * r; const dir = -sin(ang) * k0 > 0 ? 1 : -1; if (seenAt(x, y, dt)) { st++; if (st < 2) blob(x, y, 6, 1, HI); else echo({ paths: place([D, [0.44, -0.4, 0.66, -0.3, 0.44, -0.24], [-0.3, 0.1, -0.02, 0.18, 0.12, 0.04]], x, y, 46 * dir, 46), a: 1, c: WARM, w: 2.2, tag: ['QUACK', ''], x, y: y - 14 }); if (st === 2) log('IT IS A DUCK'); if (st === 4) log('DUCK SEEMS LOST'); } }); log('DUCK IS HOME'); const e = echoes.length; echo({ paths: place([D, [0.44, -0.4, 0.66, -0.3, 0.44, -0.24]], CX + 40, CY + 10, 50), a: 1, c: WARM, life: TURN * 1.2 }); ping(CX + 40, CY, { c: WARM }); yield* wait(turns(0.8));
+}
+function* paper() {                // a paper plane from the office next door
+  const T = 17, a0 = rand(0, TAU); log('UNKNOWN AIRCRAFT'); let px = 0, py = 0, m = 0; const P = k => { const q = a0 + k * 6.4, r = R * (1.05 - k * 0.75); return [CX + cos(q) * r + sin(k * 21) * 26, CY + sin(q) * r + cos(k * 17) * 26]; }; yield* over(T, (k, t, dt) => { const [x, y] = P(k), [x2, y2] = P(k + 0.01), a = atan2(y2 - y, x2 - x); painted([], dt); if (floor(t * 5) !== floor((t - dt) * 5)) echo({ dots: [[x, y, 1.6]], a: 0.6, c: INK, life: 5 }); for (const p of place([[1, 0, -0.8, -0.62, -0.42, 0, -0.8, 0.62, 1, 0, -0.42, 0]], x, y, 24, 24, a)) trace(p, 2, HI, 1, 11); if (k > 0.5 && !m) { m = 1; log('PAPER, A4'); } px = x; py = y; }); spark(px, py, 8, 60); log('IT SAYS HI'); words('HI', px, py - 34, 22, 1.8, HI); yield* over(2, () => words('HI', px, py - 34, 22, 1.8, HI, 1));
+}
+function* subgame() {              // battleships, more or less
+  const x0 = CX + rand(-0.3, 0.3) * R, y0 = CY + rand(-0.3, 0.3) * R, sub = [shut(soften([-1, 0, -0.7, -0.22, 0.6, -0.22, 1, 0, 0.6, 0.22, -0.7, 0.22], 1)), [-0.1, -0.22, -0.06, -0.5, 0.26, -0.5, 0.3, -0.22], [0.1, -0.5, 0.1, -0.78, 0.24, -0.78], [-1, 0, -1.16, -0.24], [-1, 0, -1.16, 0.24]]; log('SONAR: SOMETHING'); for (let i = 0; i < 3; i++) { ping(CX, CY); yield* wait(1); echo({ dots: [[x0, y0, 5]], a: 0.9, c: HI, life: 2 }); ping(x0, y0, { v: 120, a: 0.5 }); yield* wait(1.1); } const s = 82; log('SUBMARINE'); side.alarm = 5; yield* over(7, (k, t) => { const x = x0 + (k - 0.2) * 90; for (const p of place(sub, x, y0 + sin(t * 2) * 5, s, s)) trace(p, 2.2, HI, inout(t, 7, 0.7), 11); if (t > 2 && t < 3.4) seg(x + 0.24 * s, y0 - 0.74 * s, x + 0.24 * s + 26, y0 - 0.74 * s + sin(t * 9) * 12, 1.5, WARM, 1); if (t > 3.6 && t < 6) words('WRONG WAY?', x, y0 - 108, 16, 1.4, HI); if (chance(0.2)) echo({ dots: [[x - s, y0 + rand(-6, 6), rand(1, 3)]], a: 0.5, life: 2 }); }); log('YES. IT TURNED ROUND'); yield* over(3, (k, t) => { const x = x0 + 72 - k * k * 260; for (const p of place(sub, x, y0, -s, s)) trace(p, 2.2, HI, 1 - k, 11); });
+}
+function* storm() {                // weather
+  const c = cross(0, 1.5), T = 36, B = Array.from({ length: 46 }, () => [rand(-1, 1) * R * 0.42, rand(-1, 1) * R * 0.34, rand(10, 40), rand(0, 9)]); log('WEATHER COMING IN'); let nb = 3; yield* over(T, (k, t, dt) => { const [x, y] = c.at(k); for (const b of B) { const bx = x + b[0], by = y + b[1]; if (seenAt(bx, by, dt) && inside(bx, by, 10)) { const n = 5, d = []; for (let i = 0; i < n; i++) { const q = rand(0, TAU), r = rand(0, b[2]); d.push([bx + cos(q) * r, by + sin(q) * r, rand(1.5, 4.5)]); } echo({ dots: d, a: rand(0.35, 0.85), c: INK }); } } if ((nb -= dt) < 0 && inside(x, y)) { nb = rand(2, 5); let px = x + rand(-90, 90), py = y + rand(-60, 60); const p = [px, py]; for (let i = 0; i < 7; i++) p.push(px += rand(-24, 24), py += rand(8, 26)); echo({ paths: [p], a: 1, c: WARM, w: 2.6, life: 0.7 }); scope.dim = 1.35; } if (abs(k - 0.5) < dt / T) log('SOMEBODY LEFT A WINDOW OPEN'); });
+}
+function* cookie() {               // the operator hits the screen
+  log('PICTURE UNSTABLE'); yield* over(3.6, (k, t) => { scope.glitch = 0.4 + 0.6 * abs(sin(t * 5)); scope.dim = chance(0.2) ? 0.3 : 1; }); for (let i = 0; i < 2; i++) { yield* over(0.7, k => { scope.glitch = 0.9; }); words('THUMP', CX, CY - 30, 54, 3.4, HI); yield* over(0.4, k => { scope.glitch = 1 - k; world.bump = 16 * (1 - k); words('THUMP', CX, CY - 30, 54, 3.4, HI, 1 - k); }); } scope.glitch = 0; world.bump = 0; log('FIXED IT'); yield* wait(1.6);
+}
+function* pong() {                 // the night is long
+  log('GAME DETECTED'); scope.vTo = 0; let a = 0, b = 0, bx = CX, by = CY, vx = R * 0.55 * pick([-1, 1]), vy = R * 0.25, t = 0, s = [0, 0], e = 0; const X = R * 0.62, Y = R * 0.55, ph = R * 0.13; while (t < 25 && s[0] + s[1] < 5) { const dt = yield; t += dt; bx += vx * dt; by += vy * dt; if (abs(by - CY) > Y) { by = CY + Math.sign(by - CY) * Y; vy = -vy; } const f = (p, on, v) => p + clamp((on ? by - CY : 0) - p, -v * dt, v * dt); a = f(a, vx < 0, R * 0.34); b = f(b, vx > 0, R * 0.34); for (const [px, py, d] of [[CX - X, a, 1], [CX + X, b, -1]]) if (vx * d < 0 && abs(bx - px) < 14 && abs(by - CY - py) < ph + 6) { vx = -vx * 1.07; vy = (by - CY - py) / ph * R * 0.5 + rand(-20, 20); ping(bx, by, { v: 90, fade: 2 }); } if (abs(bx - CX) > X + 40) { s[bx > CX ? 0 : 1]++; bx = CX; by = CY; vx = R * 0.55 * Math.sign(-vx); vy = rand(-1, 1) * R * 0.3; e = 0.8; } const k = inout(t, 99, 0.8); line(CX - X, CY + a - ph, CX - X, CY + a + ph, 7, HI, k, 13); line(CX + X, CY + b - ph, CX + X, CY + b + ph, 7, HI, k, 13); for (let y = -Y; y < Y; y += 30) line(CX, CY + y, CX, CY + y + 14, 1.5, INK, 0.45 * k, 4); if (floor(t * 15) !== floor((t - dt) * 15)) echo({ dots: [[bx, by, 3]], a: 0.5, life: 0.7 }); dot(bx, by, 6, HI, k, 18); words(String(s[0]), CX - 60, CY - Y - 8, 42, 2.4, INK, k); words(String(s[1]), CX + 60, CY - Y - 8, 42, 2.4, INK, k); } scope.vTo = 1; log('SUPERVISOR COMING. LOOK BUSY'); yield* wait(2);
+}
+function* snake() {                // the sweep hand has a new job
+  log('SOMETHING ON THE GLASS'); let p = [], a = rand(0, TAU), x = CX, y = CY, L = 60, t = 0, f = pol(rand(0, TAU), rand(0.2, 0.7)), n = 0; while (t < 24 && n < 8) { const dt = yield; t += dt; const w = atan2(f[1] - y, f[0] - x), d = ((w - a + Math.PI * 3) % TAU) - Math.PI; a += clamp(d, -2.6 * dt, 2.6 * dt) + sin(t * 6) * 0.03; x += cos(a) * R * 0.36 * dt; y += sin(a) * R * 0.36 * dt; p.unshift(x, y); if (p.length > L) p.length = L; if (hypot(f[0] - x, f[1] - y) < 13) { n++; L += 26; spark(f[0], f[1], 9, 90); f = pol(rand(0, TAU), rand(0.15, 0.8)); if (n === 4) log('IT EATS THE BLIPS'); } trace(p, 6, HI, 1, 13); dot(x, y, 7, HI, 1, 14); dot(f[0], f[1], 4 + sin(t * 8), WARM, 1, 16); } yield* over(1.4, k => { trace(p.slice(0, ceil(p.length / 2 * (1 - k)) * 2), 6, HI, 1 - k, 13); });
+}
+function* tetherball() {           // the sweep goes too fast
+  log('ANTENNA MOTOR HOT'); scope.vTo = 5; yield* wait(3); log('ANTENNA MOTOR HOTTER'); scope.vTo = 11; side.alarm = 6; yield* over(4, (k, t) => { world.bump = k * 7 * sin(t * 50); if (chance(0.4)) spark(CX, CY, 1, 200, WARM); }); world.bump = 0; ping(CX, CY, { v: 500, a: 1 }); spark(CX, CY, 40, 320, WARM, 1.2); scope.v = 0; scope.vTo = 0; const a = scope.a; log('IT CAME OFF'); yield* over(3.4, (k, t) => { const r = R * (0.4 + t * 0.12); const x = CX + cos(a) * k * R * 1.3, y = CY + sin(a) * k * R * 1.3 - sin(k * Math.PI) * 120; seg(x - cos(t * 9) * R * 0.4, y - sin(t * 9) * R * 0.4, x + cos(t * 9) * R * 0.4, y + sin(t * 9) * R * 0.4, 2, HI, 1, 13); }); yield* wait(1.5); log('FITTING THE SPARE'); scope.vTo = 0.35; yield* wait(3); scope.vTo = 1; yield* wait(1);
+}
+function* backwards() { log('IS IT GOING BACKWARDS'); scope.vTo = -1; yield* wait(6); log('IT IS'); yield* wait(3); scope.vTo = 1; yield* wait(2.5); log('BETTER'); yield* wait(1); }
+function* heart() {                // two contacts meet
+  const T = 14; log('TWO CONTACTS CLOSING'); const a0 = rand(0, TAU); yield* over(T, (k, t, dt) => { const r = 0.8 * (1 - smooth(0, 0.9, k)) + 0.05; for (const s of [0, Math.PI]) { const [x, y] = pol(a0 + s + k * 5, r); if (floor(t * 4) !== floor((t - dt) * 4)) echo({ dots: [[x, y, 2]], a: 0.6, life: 4 }); dot(x, y, 5, HI, 1, 15); } }); const H_ = []; for (let i = 0; i <= 40; i++) { const a = i / 40 * TAU; H_.push(CX + sin(a) ** 3 * R * 0.5, CY - (13 * cos(a) - 5 * cos(2 * a) - 2 * cos(3 * a) - cos(4 * a)) / 16 * R * 0.5); } log('OH. NEVER MIND'); ping(CX, CY, { c: ALERT }); yield* over(5.5, (k, t) => { const s = 1 + 0.06 * max(0, sin(t * 6)) + (1 - back(t / 0.6)) * -0.9; trace(H_.map((v, i) => i % 2 ? CY + (v - CY) * s : CX + (v - CX) * s), 3.4, ALERT, inout(t, 5.5, 0.3, 1), 20); }); yield* wait(0.5);
+}
+function* cat() {                  // the real reason for the noise
+  const d = pick([-1, 1]), s = R * 0.95, y = CY + R * 0.62; let x = CX - d * R * 1.5; log('INTERFERENCE, FURRY'); let t = 0; const draw = (p, still) => { for (const q of place(beast('cat', p, 0, still), x - d * s * 0.3, y, s * d, s)) trace(q, 3, HI, 1, 13); }; while ((CX - x) * d > 0) { const dt = yield; t += dt; x += d * R * 0.36 * dt; draw(t * 0.7 % 1, 0); } let paw = 0; log('GET DOWN FROM THERE'); yield* over(6, (k, t2, dt) => { draw(t2 * 0.2 % 1, 1); const near = sweepHit(x + d * 100, y - 60, 0.5); paw += ((near ? 1 : 0) - paw) * 0.3; if (paw > 0.05) { const a = scope.a; for (const c of [0]) trace([x + d * s * 0.22, y - s * 0.3, x + d * s * (0.3 + 0.16 * paw), y - s * (0.3 + 0.12 * paw), x + d * s * (0.42 + 0.1 * paw), y - s * 0.26 * paw - 20], 3, HI, 1, 13); } if (t2 > 2.6 && t2 < 5) words('MEOW', x + d * s * 0.1, y - s * 0.82, 28, 2, HI); }); while (abs(x - CX) < R * 1.6) { const dt = yield; t += dt; x += d * R * 0.42 * dt; draw(t * 0.8 % 1, 0); } log('SCREEN NOW HAS PAWPRINTS'); for (let i = 0; i < 7; i++) { const [px, py] = [CX - d * R * (0.7 - i * 0.23), CY + R * (i % 2 ? 0.5 : 0.62)]; if (inside(px, py, 20)) echo({ dots: [[px, py, 7], [px - 9, py - 11, 3], [px, py - 15, 3], [px + 9, py - 11, 3]], a: 0.8, life: TURN * 1.6 }); } yield* wait(3);
+}
+function* clockscope() {           // the scope tells the time
+  const n0 = clock(); log('TIME CHECK ' + n0.text); scope.vTo = 0; scope.land = 0; yield* over(10, (k, t) => { const n = clock(), a = inout(t, 10, 0.8), H_ = (f, l, w, c) => { const q = f * TAU - Math.PI / 2; line(CX, CY, CX + cos(q) * R * l, CY + sin(q) * R * l, w, c, a, 14); }; for (let i = 0; i < 12; i++) { const q = i / 12 * TAU - Math.PI / 2, u = i || 12; words(String(u), CX + cos(q) * R * 0.82, CY + sin(q) * R * 0.82 - R * 0.05, R * 0.1, 2.2, INK, a); } H_((n.h % 12 + n.m / 60) / 12, 0.42, 7, HI); H_((n.m + n.s / 60) / 60, 0.64, 5, HI); H_(n.s / 60, 0.7, 1.6, WARM); }); scope.vTo = 1; scope.land = 1; yield* wait(0.5);
+}
+function* race() {                 // two boats, one finish line
+  const y0 = CY - R * 0.12, x0 = CX - R * 0.78, x1 = CX + R * 0.74, nm = shuffle(['MARGE', 'PICKLE', 'BOATY', 'SEA CHEESE', 'WANDA', 'SLOWPOKE']).slice(0, 3); log('RACE TODAY'); const b = nm.map((n, i) => ({ n, x: x0, y: y0 + i * R * 0.17, v: 0, w: rand(0, 9) })); const boat = [[-1, 0, -0.65, 0.42, 0.65, 0.42, 1, 0, -1, 0], [0, 0, 0, -1.2, 0.7, -0.15, 0, -0.15]]; let win = null, t = 0; const show = () => { for (let j = 0; j < 8; j++) line(x1, y0 - 50 + j * R * 0.07, x1, y0 - 50 + j * R * 0.07 + R * 0.035, 3, WARM, 0.8, 8); for (const o of b) { for (const p of place(boat, o.x, o.y + sin(t * 3 + o.w) * 3, 24, 24, sin(t * 2 + o.w) * 0.08)) trace(p, 2, HI, 1, 10); words(o.n, x0 - 8, o.y + 26, 10.5, 1, INK, 0.6, 0); } }; for (const s of ['3', '2', '1', 'GO']) yield* over(0.8, (k, tt, dt) => { t += dt; show(); words(s, CX, CY - R * 0.6, 60, 3.4, HI, 1 - k); });
+  while (t < 34 && !win) { const dt = yield; t += dt; for (const o of b) { o.v = lerp(o.v, R * (0.055 + 0.075 * (0.5 + 0.5 * wob(t * 0.7 + o.w))), dt); o.x += o.v * dt * 1.5; if (chance(0.15)) echo({ dots: [[o.x - 24, o.y + 9, 1.4]], a: 0.45, life: 2.4 }); if (o.x + 20 > x1) win = o; } show(); } win = win || b[0]; log(win.n + ' WINS'); ping(win.x, win.y); yield* over(3.4, (k, tt, dt) => { t += dt; show(); words(win.n + '!', CX, CY - R * 0.62, fit(win.n + '!', 46, R), 2.8, WARM, floor(tt * 6) % 2 ? 1 : 0.4); });
+}
+function* landing() {              // clear to land
+  log('FLIGHT 12 ASKS TO LAND'); const a = rand(0, TAU), T = 17, zig = chance(0.5); let told = 0; yield* over(T, (k, t, dt) => { const r = 1.05 * (1 - k), q = a + (zig ? sin(k * 14) * 0.24 * (1 - k) : 0), [x, y] = pol(q, r); for (const s of [-1, 1]) { const g = pol(a + s * 0.12, 1); for (let j = 0; j < 10; j++) seg(lerp(g[0], CX, j / 10), lerp(g[1], CY, j / 10), lerp(g[0], CX, (j + 0.5) / 10), lerp(g[1], CY, (j + 0.5) / 10), 1.2, WARM, 0.35 * inout(t, T), 4); } const h = atan2(CY - y, CX - x); for (const p of place([[1, 0, -0.8, 0, -1, -0.35, -1, 0.35, -0.8, 0], [0.35, 0, -0.3, -0.9], [0.35, 0, -0.3, 0.9]], x, y, 20, 20, h + (zig ? cos(k * 14) * 0.5 * (1 - k) : 0))) trace(p, 2.2, HI, 1, 11); words(String(round(r * 40)).padStart(2, '0'), x + 36, y - 30, 13, 1.2, HI, 0.8); if (k > 0.4 && !told) { told = 1; log(zig ? 'LEFT A BIT. RIGHT A BIT' : 'LOOKING GOOD'); } }); ping(CX, CY); log(zig ? 'DOWN. EVERYONE CLAPPED' : 'PERFECT LANDING'); words('+10', CX, CY - 60, 30, 2, WARM); yield* over(1.5, k => words('+10', CX, CY - 60 - k * 30, 30, 2, WARM, 1 - k));
+}
+function* hideseek() {             // whenever the sweep looks, it stops
+  const n = 5, P = Array.from({ length: n }, (_, i) => ({ a: i / n * TAU + rand(-0.2, 0.2), r: 0.92, s: rand(0.7, 1.2) })); log('NOTHING THERE'); let told = 0; yield* over(28, (k, t, dt) => { for (const p of P) { const [x, y] = pol(p.a, p.r); if (seenAt(x, y, dt)) echo({ paths: place(person(0, pick(['stand', 'wave', 'cheer', 'dance'])), x, y + 26, 52, 52), a: 1, c: HI, w: 2 }); else { const q = ((atan2(y - CY, x - CX) - scope.a) % TAU + TAU) % TAU; if (q > 0.7) p.r = max(0.2, p.r - dt * 0.033 * p.s); } } if (k > 0.3 && !told) { told = 1; log('ARE THEY CLOSER'); side.alarm = 4; } if (k > 0.62 && told === 1) { told = 2; log('THEY ARE CLOSER'); side.alarm = 9; } }); log('SURPRISE PARTY'); for (let i = 0; i < 6; i++) { const [x, y] = pol(rand(0, TAU), rand(0.2, 0.7)); spark(x, y, 16, 140, pick([HI, WARM, ALERT]), 1.3); } yield* over(4, (k, t) => { P.forEach((p, i) => { const [x, y] = pol(p.a, p.r); for (const q of place(person((t * 1.4 + i * 0.2) % 1, 'dance'), x, y + 26, 60, 60)) trace(q, 2, i % 2 ? HI : WARM, inout(t, 4, 0.2, 0.8), 11); }); words('SURPRISE', CX, CY - 24, 46, 3, HI, inout(t, 4, 0.3)); });
+}
+function* fishing() {              // a very local forecast
+  log('FISHING FLEET OUT'); const B = Array.from({ length: 4 }, (_, i) => ({ a: rand(0, TAU), r: rand(0.35, 0.7), l: 0, c: pick(['FISH', 'FISH', 'BOOT', 'BIG FISH', 'TIRE', 'SMALLER FISH']) })); yield* over(21, (k, t, dt) => { B.forEach((b, i) => { const r = lerp(1.1, b.r, smooth(0, 0.24, k)) + smooth(0.82, 1, k) * 0.6, [x, y] = pol(b.a + sin(t * 0.3 + i) * 0.03, r); for (const p of place([[-1, 0, -0.65, 0.42, 0.65, 0.42, 1, 0, -1, 0], [-0.3, 0, -0.3, -0.7, 0.2, -0.7, 0.2, 0]], x, y, 22, 22)) trace(p, 2, HI, 1, 10); const u = smooth(0.26, 0.4, k) - smooth(0.55 + i * 0.05, 0.66 + i * 0.05, k); if (u > 0.01) { seg(x + 18, y, x + 40, y + u * 70, 1, INK, 0.7, 4); } if (k > 0.66 + i * 0.05 && k < 0.8 + i * 0.03) words(b.c, x, y - 48, 14, 1.3, b.c.includes('FISH') ? HI : WARM); }); }); log('A GOOD DAY, MOSTLY');
+}
+// rare
+function* kraken() {               // do not log this
+  log('SEABED IS MOVING'); side.alarm = 20; const n = 8, T = 24; yield* over(T, (k, t, dt) => { const g = inout(t, T, 5, 3); for (let i = 0; i < n; i++) { const a0 = i / n * TAU + 0.2, p = []; for (let j = 0; j <= 26; j++) { const u = j / 26, r = 1.02 - u * 0.72 * g, a = a0 + sin(u * 5 + t * 0.9 + i * 1.7) * 0.3 * u * 1.4 + u * u * 0.8 * sin(t * 0.4 + i); p.push(...pol(a, r)); } for (let j = 0; j < 26; j++) seg(p[j * 2], p[j * 2 + 1], p[j * 2 + 2], p[j * 2 + 3], lerp(9, 2.5, j / 26), HI, 0.9 * min(1, g * 2), 12); } if (g > 0.7) { const s = (t % 4 < 0.15 ? 0.1 : 1) * smooth(0.7, 1, g); for (const q of [-1, 1]) { trace(circle(CX + q * R * 0.13, CY, R * 0.075, 24, 0, TAU, R * 0.1 * s), 3, WARM, 1, 16); if (s > 0.5) line(CX + q * R * 0.13 + sin(t) * 9, CY - R * 0.03, CX + q * R * 0.13 + sin(t) * 9, CY + R * 0.03, 7, WARM, 1, 14); } } if (t > 12 && t < 15) words('PSST', CX, CY - R * 0.34, 34, 2.4, HI); if (t > 15.4 && t < 18.6) words('KEEP IT DOWN', CX, CY - R * 0.34, 28, 2.2, HI); }); log('NOTHING HAPPENED'); yield* wait(2);
+}
+function* world3() {               // zooms all the way out
+  log('RANGE: MAXIMUM'); scope.land = 0; contacts = []; const T = 20; yield* over(T, (k, t) => { const s = lerp(3.6, 0.3, smooth(0, 0.4, k)) * R + smooth(0.86, 1, k) * R * 3.4, a = inout(t, T, 1), tilt = 0.35; const P = (la, lo) => { const X = cos(la) * sin(lo), Y = sin(la), Z = cos(la) * cos(lo); return [CX + X * s, CY - (Y * cos(tilt) - Z * sin(tilt)) * s, Y * sin(tilt) + Z * cos(tilt)]; }; const go = (f, w, al) => { let p = []; for (let i = 0; i <= 36; i++) { const q = f(i / 36); if (q[2] > 0) p.push(q[0], q[1]); else { trace(p, w, HI, al); p = []; } } trace(p, w, HI, al); }; for (let i = 0; i < 12; i++) go(u => P((u - 0.5) * Math.PI, i / 12 * TAU + t * 0.2), 1.3, 0.45 * a); for (let j = -2; j <= 2; j++) go(u => P(j * 0.5, u * TAU), 1.3, 0.45 * a); if (s < R) trace(circle(CX, CY, s, 60), 2.4, HI, a, 14); if (k > 0.42 && k < 0.84) { const o = smooth(0.42, 0.5, k), m = t * 0.5; dot(CX + cos(m) * R * 0.75, CY + sin(m) * R * 0.3, 11, INK, o * 0.9, 14); words('MOON', CX + cos(m) * R * 0.75, CY + sin(m) * R * 0.3 - 34, 13, 1.2, HI, o); const [x, y, z] = P(0.6, t * 0.2 - 0.6); if (z > 0) { dot(x, y, 3.5, WARM, o, 18); words('YOU', x, y - 30, 16, 1.5, WARM, o); } } }); scope.land = 1; log('RANGE: NORMAL AGAIN'); yield* wait(1);
+}
+function* dragon() {               // on the chart it says: here be
+  log('HERE BE'); side.alarm = 8; const N = 40, d = pick([-1, 1]), P = u => [CX + d * R * 0.95 * sin(u * 0.7 - 1.9), CY + R * (0.45 * sin(u * 1.3) + 0.12 * sin(u * 2.9))], T = 22; let br = 0; yield* over(T, (k, t, dt) => { const a = inout(t, T, 0.8, 1), u = t * 0.62; const A = [], B = []; for (let i = 0; i <= N; i++) { const q = u - i * 0.036, [x, y] = P(q), [x2, y2] = P(q + 0.01), an = atan2(y2 - y, x2 - x), r = 17 * (i < 5 ? 0.6 + i * 0.08 : 1.15 * (1 - i / N) + 0.05); A.push(x - sin(an) * r, y + cos(an) * r); B.push(x + sin(an) * r, y - cos(an) * r); if (i % 3 === 1) seg(A[i * 2], A[i * 2 + 1], B[i * 2], B[i * 2 + 1], 1.4, INK, a * 0.6, 5); } trace(A, 2.6, HI, a, 12); trace(B, 2.6, HI, a, 12); const [x, y] = P(u), [x2, y2] = P(u + 0.02), an = atan2(y2 - y, x2 - x), f = cos(an) < 0 ? -1 : 1; for (const p of place([soften([-0.3, -0.5, 0.2, -0.7, 0.7, -0.35, 1.5, -0.4, 1.6, -0.05, 0.8, 0.05, 1.35, 0.2, 1.3, 0.4, 0.3, 0.65, -0.3, 0.5], 1), [0.1, -0.65, -0.7, -1.4, -0.3, -0.7], circle(0.55, -0.3, 0.08, 8)], x, y, 34, 34 * f, an)) trace(p, 2.4, HI, a, 13); br -= dt; if (br < -4) br = 1.1; if (br > 0) for (let i = 0; i < 2; i++) { const q = an + rand(-0.3, 0.3); bits.push({ x: x + cos(an) * 54, y: y + sin(an) * 54, vx: cos(q) * rand(150, 330), vy: sin(q) * rand(150, 330), c: pick([WARM, ALERT]), t: 0, life: rand(0.3, 0.7) }); } }); log('DRAGONS'); yield* wait(1);
+}
+function* mirror() {               // there is another radar
+  log('ANOTHER RADAR'); const [x, y] = pol(rand(0, TAU), 0.55), r = R * 0.2; const T = 17; let a = 0; yield* over(T, (k, t, dt) => { a -= dt * TAU / 3; const v = back(t / 0.8) * (1 - smooth(T - 0.8, T, t)); if (v < 0.02) return; for (const q of [1, 0.5]) trace(circle(x, y, r * q * v, 40), 1.8, HI, 0.9, 9); seg(x, y, x + cos(a) * r * v, y + sin(a) * r * v, 2, HI, 1, 12); for (let i = 1; i < 14; i++) seg(x, y, x + cos(a + i * 0.05) * r * v, y + sin(a + i * 0.05) * r * v, 2, INK, 0.3 * (1 - i / 14), 5); const q = atan2(CY - y, CX - x), hx = x + cos(q) * r * 0.75, hy = y + sin(q) * r * 0.75; if (t > 2.5) { dot(hx, hy, 3.5, WARM, 0.5 + 0.5 * sin(t * 4), 12); } if (t > 3 && t < 6) words('WHO IS THAT', x, y - r - 40, 16, 1.4, HI); if (t > 7 && t < 9.6) words('OH IT IS YOU', x, y - r - 40, 16, 1.4, HI); if (t > 10.4 && t < 14) words('NICE SWEEP', x, y - r - 40, 16, 1.4, HI); if (t > 4 && t < 4 + dt) log('IT CAN SEE US'); if (t > 11 && t < 11 + dt) log('BLUSHING IS NOT A STATUS'); });
+}
+
+// ---------------------------------------------------------------- mouse
+function mouseDown(x, y) { ping(inside(x, y) ? x : CX, inside(x, y) ? y : CY); if (inside(x, y, 20)) echo({ dots: [[x, y, 3]], a: 0.9, c: HI }); }
+function cursor() { const k = mouse.near; if (k < 0.02) return; const x = mouse.x, y = mouse.y; if (!inside(x, y, 8)) return; for (let i = 0; i < 4; i++) { const a = i / 4 * TAU; line(x + cos(a) * 9, y + sin(a) * 9, x + cos(a) * 17, y + sin(a) * 17, 1.4, HI, 0.75 * k, 6); } const n = 16; for (let i = 0; i < n; i++) if (i % 2) line(lerp(CX, x, i / n), lerp(CY, y, i / n), lerp(CX, x, (i + 0.7) / n), lerp(CY, y, (i + 0.7) / n), 1, INK, 0.35 * k, 3); words(String(bearing(x, y)).padStart(3, '0') + '\u00b0 ' + range(x, y), x + (x > CX ? -20 : 20), y - 30, 13, 1.2, HI, 0.8 * k, x > CX ? 1 : 0); }
+
+// ---------------------------------------------------------------- director
+const COMMON = { note: 12, flock: 7, giant: 7, saucer: 5, duck: 7, paper: 5, submarine: 5, storm: 5, thump: 4, pong: 4, snake: 4, runaway: 4, backwards: 3, sweethearts: 4, cat: 5, clockscope: 3, race: 5, landing: 5, creep: 5, fishing: 5 };
+const RARE = { kraken: 3, zoomout: 3, dragon: 3, mirror: 3 };
+Object.assign(director, { common: COMMON, rare: RARE, run: { note, flock, giant, saucer, duck, paper, submarine: subgame, storm, thump: cookie, pong, snake, runaway: tetherball, backwards, sweethearts: heart, cat, clockscope, race, landing, creep: hideseek, fishing, kraken, zoomout: world3, dragon, mirror },
+  calm() { Object.assign(scope, { vTo: 1, dimTo: 1, glitch: 0, land: 1 }); world.bump = 0; } });
+const IDLE = bag(['ALL QUIET', 'STILL QUIET', 'MOTH. NOT LOGGED', 'COFFEE BREAK', 'PIGEON', 'PIGEON AGAIN', 'CHECKED UNDER DESK', 'WIND: SOME', 'WAVED AT A SHIP', 'SHIP WAVED BACK', 'TEA BREAK', 'RAIN LATER, OR NOT', 'NOBODY CALLED', 'FOUND THE STAPLER']);
+
+// ---------------------------------------------------------------- frame
+function resize() {
+  if (!sizeLines()) return; director.cur = null; director.name = ''; director.calm(); R = min(H * 0.415, W * 0.45); CX = W / 2; CY = H * 0.475; sideW = PANELS ? (W - R * 2 - 110) / 2 : 0;
+  coast = finely(PLACES[where] ? PLACES[where]().map(p => p.map((v, i) => i % 2 ? CY + v * R : CX + v * R)) : [], 16); echoes = []; pings = []; contacts = [0, 1, 2].map(() => { const c = traffic(), k = rand(4, 24); c.x += c.vx * k; c.y += c.vy * k; return c; }); if (!logs.length) { log('NIGHT SHIFT STARTS'); log('SWITCHED IT ON'); }
+}
+let idle = 20, sweepA = 0;
+function update(dt) {
+  begin(); world.t += dt; mouseEase(dt); const b = world.bump || 0; if (b) M = [1, 0, 0, 1, rand(-b, b), rand(-b, b)];
+  drawScope(dt); drawContacts(dt); drawEchoes(dt); direct(dt); drawPings(dt); bits = bits.filter(q => (q.t += dt) < q.life); for (const q of bits) { q.x += q.vx * dt; q.y += q.vy * dt; if (inside(q.x, q.y, 4)) dot(q.x, q.y, 1.8, q.c, 1 - q.t / q.life, 9); }
+  cursor(); M = null; if ((idle -= dt) < 0) { idle = rand(35, 80); if (!director.cur) log(IDLE()); if (chance(0.1)) side.cup++; } drawPanels(dt);
+}
+function render() { VARS.set([CX / W, CY / H, R / H, scope.a, ...INK, scope.dim, scope.glitch, min(3, abs(scope.v)) * Math.sign(scope.v), CLUTTER, 0]); present(); }
+if (initLines(`
+  vec2 d = p - v[0].xy * res; float R = v[0].z * res.y; float g = v[2].x; if (g > 0.0) { float b = floor(p.y / 14.0); d.x += (h21(vec2(b, floor(time * 18.0))) - 0.5) * 90.0 * g * step(0.55, h21(vec2(b, floor(time * 9.0) + 3.0))); }
+  float r = length(d) / R; vec3 ink = v[1].rgb; vec3 c = vec3(0.006, 0.008, 0.009) + 0.01 * ink * fbm(p * 0.006); float n = vn(p * 0.8);
+  if (r < 1.0) { c = ink * (0.028 + 0.03 * (1.0 - r * r)) * v[1].w; float a = atan(d.y, d.x), s = v[2].y, q = mod((v[0].w - a) * sign(s), 6.28318) / 6.28318; float tail = pow(1.0 - q, 5.0) * min(1.0, abs(s)) ; c += ink * tail * 0.26 * v[1].w * (0.86 + 0.14 * n); c += ink * 0.02 * v[2].z * step(0.93, h21(floor(p * 0.7) + floor(time * 12.0))) * (0.3 + tail); if (g > 0.0) c += ink * 0.25 * g * h21(vec2(floor(p.x / 3.0), floor(p.y / 3.0) + floor(time * 30.0))); vec2 h = d / R - vec2(-0.42, -0.52); c += vec3(0.022) * smoothstep(0.42, 0.0, length(h * vec2(1.0, 1.7))); }
+  else { float rim = smoothstep(1.0, 1.012, r) * smoothstep(1.13, 1.08, r); c += ink * 0.022 * rim; float a = atan(d.y, d.x), q = mod((v[0].w - a) * sign(v[2].y), 6.28318) / 6.28318; c += ink * 0.09 * exp(-(r - 1.0) * 5.0) * pow(1.0 - q, 6.0) * v[1].w + ink * 0.02 * exp(-(r - 1.0) * 3.0); }
+  return c;`)) start();
+</script>
+</body>
+</html>

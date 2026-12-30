@@ -1,0 +1,632 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Laser Lines Wallpaper</title>
+<script type="application/json" id="wallpaper-settings">
+{
+ "about": "Settings panel for the Backgrounds app. Each param is one #key=value option of this page.",
+ "name": "Laser Lines",
+ "description": "A glowing wireframe world that keeps flying: hills, seas, cities, and lines that turn into animals, games and messages.",
+ "mouse": "The ground lifts gently under the pointer and nearby stars reach for it. Click for a shock wave.",
+ "params": [
+  {"key": "color", "label": "Colors", "type": "select", "default": "arcade", "options": [["arcade", "Arcade"], ["sunset", "Sunset"], ["ice", "Ice"], ["green", "Green screen"], ["amber", "Amber screen"], ["mono", "White"], ["random", "A different one each time"]]},
+  {"key": "land", "label": "Landscape", "type": "select", "default": "auto", "options": [["auto", "Changes by itself"], ["hills", "Hills"], ["sea", "Sea"], ["city", "City"], ["ridges", "Ridges"], ["canyon", "Canyon"]]},
+  {"key": "messages", "label": "Your messages", "type": "text", "default": "", "placeholder": "Hi Sam|Call Mom|Go outside", "help": "Separate them with | . They are mixed in with the built-in ones."},
+  {"key": "only", "label": "Only my messages", "type": "toggle", "default": false, "help": "Leaves out the built-in messages."},
+  {"key": "events", "label": "Events", "type": "select", "default": "normal", "options": [["off", "Off"], ["calm", "Now and then"], ["normal", "Normal"], ["busy", "Often"]]},
+  {"key": "fly", "label": "Flying speed", "type": "range", "min": 0, "max": 3, "step": 0.1, "default": 1},
+  {"key": "line", "label": "Line thickness", "type": "range", "min": 0.5, "max": 2.5, "step": 0.1, "default": 1},
+  {"key": "glow", "label": "Glow", "type": "range", "min": 0, "max": 2, "step": 0.1, "default": 1},
+  {"key": "bright", "label": "Brightness", "type": "range", "min": 0.3, "max": 1.3, "step": 0.05, "default": 1, "help": "Turn down for a calmer desktop behind your icons."},
+  {"key": "event", "label": "Repeat one event", "type": "select", "group": "testing", "default": "", "options": [["", "Off (normal)"], ["title", "title"], ["crawl", "crawl"], ["asteroids", "asteroids"], ["lander", "lander"], ["origami", "origami"], ["solids", "solids"], ["gallop", "gallop"], ["breach", "breach"], ["spirograph", "spirograph"], ["tunnel", "tunnel"], ["saucer", "saucer"], ["flock", "flock"], ["balloon", "balloon"], ["launch", "launch"], ["tanks", "tanks"], ["pong", "pong"], ["lights", "lights"], ["pulse", "pulse"], ["linewalk", "linewalk"], ["hops", "hops"], ["globetrot", "globetrot"], ["storm", "storm"], ["insert", "insert (rare)"], ["dragon", "dragon (rare)"], ["hugecat", "hugecat (rare)"], ["unicorn", "unicorn (rare)"], ["all", "All, one after another"]]},
+  {"key": "speed", "label": "Time speed", "type": "range", "min": 0.25, "max": 10, "step": 0.25, "default": 1, "group": "testing", "help": "Runs time faster (for testing)."},
+  {"key": "debug", "label": "Debug overlay", "type": "toggle", "default": false, "group": "testing"}
+ ]
+}
+</script>
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #02030a; }
+  canvas { width: 100vw; height: 100vh; display: block; }
+  #dbg { position: fixed; left: 8px; bottom: 8px; color: #fff; background: #000a; font: 12px monospace; padding: 3px 6px; }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<script>
+'use strict';
+/* =====================================================================
+   LASER LINES: a glowing vector world, like an arcade game nobody is playing
+   Options (add to the end of the address, joined with &):
+     #color=arcade      arcade sunset ice green amber mono random
+     #land=auto         auto hills sea city ridges canyon
+     #fly=1  #line=1  #glow=1
+     #messages=Hi|Yo    your own messages, separated by |      #only  leaves out the built-in ones
+     #events=normal     off calm normal busy      #bright=1
+     #event=name        test mode: repeat one event (or "all" to cycle through every event)
+     #speed=3           run time faster (for testing)      #debug  show the current event
+     #mouse             follow the pointer in a browser (in the app: Settings, General, "React to the mouse")
+   Events: title crawl asteroids lander origami solids gallop breach spirograph tunnel saucer flock balloon
+           launch tanks pong lights pulse linewalk hops globetrot storm
+           rare: insert dragon hugecat unicorn
+   How it works: the land is a height function drawn as rows of lines from back to front, each row blacking out what is
+   behind it. Everything is drawn with line() / path() / sketch(); project() puts things into the landscape.
+   ===================================================================== */
+// ---------------------------------------------------------------- options and small helpers
+const params = new URLSearchParams(location.hash.slice(1));
+const num = (k, d, a, b) => { const v = parseFloat(params.get(k)); return isFinite(v) ? Math.min(b, Math.max(a, v)) : d; };
+const EVENTS_MODE = params.get('events') || 'normal', FORCE = params.get('event'), DEBUG = params.has('debug');
+const BRIGHT = num('bright', 1, 0.1, 2), TIME_SCALE = num('speed', 1, 0.05, 30), FPS = 30;
+const OWN = (params.get('messages') || '').split('|').map(s => s.trim()).filter(Boolean), ONLY = params.has('only') && OWN.length > 0;
+const TAU = Math.PI * 2, { sin, cos, abs, floor, round, ceil, min, max, hypot, atan2, sqrt } = Math;
+const rand = (a, b) => a + Math.random() * (b - a);
+const randi = (a, b) => floor(rand(a, b + 1));
+const pick = arr => arr[floor(Math.random() * arr.length)];
+const chance = p => Math.random() < p;
+const clamp = (v, a = 0, b = 1) => (v < a ? a : v > b ? b : v);
+const lerp = (a, b, k) => a + (b - a) * k;
+const smooth = (a, b, v) => { const t = clamp((v - a) / (b - a)); return t * t * (3 - 2 * t); };
+const inout = (t, T, a = 0.6, b = a) => smooth(0, a, t) * (1 - smooth(T - b, T, t));      // fades in, stays, fades out
+const back = k => { k = clamp(k); return 1 + 2.7 * (k - 1) ** 3 + 1.7 * (k - 1) ** 2; };   // overshoots a little
+const shuffle = a => { for (let i = a.length - 1; i > 0; i--) { const j = randi(0, i); [a[i], a[j]] = [a[j], a[i]]; } return a; };
+const hash = n => { const s = sin(n * 127.1) * 43758.5453; return s - floor(s); };
+const wob = (x, s = 0) => sin(x + s) * 0.5 + sin(x * 2.3 + s * 1.7) * 0.3 + sin(x * 4.1 + s * 3.1) * 0.2;
+function weighted(obj) {
+  const e = Object.entries(obj); let r = Math.random() * e.reduce((a, [, w]) => a + w, 0);
+  for (const [k, w] of e) if ((r -= w) < 0) return k;
+  return e[0][0];
+}
+const bag = list => { let b = []; return () => { if (!b.length) b = shuffle([...list]); return b.pop(); }; };   // everything once before anything twice
+const hsl = (h, s = 1, l = 0.55) => { const f = n => { const k = (n + (((h % 1) + 1) % 1) * 12) % 12; return l - s * min(l, 1 - l) * max(-1, min(k - 3, 9 - k, 1)); }; return [f(0), f(8), f(4)]; };
+const mix = (a, b, k) => a.map((v, i) => v + (b[i] - v) * k);
+const hex = (v, d) => { const m = /^#?([0-9a-f]{6})$/i.exec(v || ''); return m ? [0, 2, 4].map(i => parseInt(m[1].substr(i, 2), 16) / 255) : d; };
+const ownBag = bag(OWN);
+const message = builtin => ONLY || (OWN.length && chance(0.45)) ? ownBag() : builtin();   // one of yours, or one of ours
+const clock = () => { const d = new Date(); return { h: d.getHours(), m: d.getMinutes(), s: d.getSeconds(), text: d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }).toUpperCase().replace(/\s+/g, ' ') }; };
+
+// ---------------------------------------------------------------- events
+// An event is a generator; every frame it receives dt. over(3, fn) runs fn(k 0..1, seconds, dt) for 3 seconds.
+const world = { t: 0 };
+function* over(T, fn) { let t = 0; while (t < T) { const dt = yield; t += dt; fn(min(1, t / T), t, dt); } }
+function* wait(T) { let t = 0; while (t < T) t += yield; }
+const director = { cur: null, name: '', cool: FORCE ? 1.5 : EVENTS_MODE === 'calm' ? 25 : 7, last: [], idx: 0, common: {}, rare: {}, run: {}, calm() {}, fits: () => true };
+const GAP = { calm: [70, 160], busy: [4, 10] }[EVENTS_MODE] || [14, 32];
+function direct(dt) {
+  const D = director;
+  if (D.cur) {
+    let r; try { r = D.cur.next(dt); } catch (e) { console.error('event ' + D.name, e); r = { done: true }; }
+    if (r.done) { D.cur = null; D.name = ''; D.cool = FORCE ? 1.5 : rand(...GAP); D.calm(); }
+  } else if ((FORCE || EVENTS_MODE !== 'off') && (D.cool -= dt) <= 0) {
+    const all = Object.keys(D.run); let name, tries = 0;
+    if (FORCE) name = FORCE === 'all' ? all[D.idx++ % all.length] : FORCE;
+    else do name = weighted(chance(0.14) ? D.rare : D.common); while (tries++ < 200 && (D.last.includes(name) || !D.fits(name)));
+    if (!D.run[name]) { D.cool = 1e9; return; }
+    D.last.push(name); if (D.last.length > all.length * 0.5) D.last.shift();
+    D.name = name; D.cur = D.run[name]();
+    try { D.cur.next(0); } catch (e) { console.error('event ' + name, e); D.cur = null; D.calm(); }
+  }
+}
+
+// ---------------------------------------------------------------- mouse
+// The Backgrounds app calls wallpaperMouse('move' | 'down' | 'leave', x, y), x and y from 0 to 1, while its
+// "React to the mouse" switch is on. In a browser, #mouse follows the real pointer instead.
+const mouse = { on: false, fx: 0, fy: 0, x: 0, y: 0, still: 0, near: 0 };       // near: 0..1, eases in while the pointer is around
+window.wallpaperMouse = (type, fx, fy) => {
+  if (type === 'leave') { mouse.on = false; return; }
+  if (!mouse.on || type === 'move') mouse.still = 0;
+  Object.assign(mouse, { on: true, fx, fy, x: fx * W, y: fy * H });
+  if (type === 'down') mouseDown(mouse.x, mouse.y);
+};
+if (params.has('mouse')) {
+  for (const t of ['pointermove', 'pointerdown']) addEventListener(t, e => wallpaperMouse(t === 'pointerdown' ? 'down' : 'move', e.clientX / innerWidth, e.clientY / innerHeight));
+  document.addEventListener('pointerleave', () => wallpaperMouse('leave', 0, 0));
+}
+function mouseEase(dt) { mouse.still += dt; mouse.near += ((mouse.on && mouse.still < 5 ? 1 : 0) - mouse.near) * (1 - Math.exp(-dt * 4)); if (!mouse.on && mouse.near < 0.01) mouse.near = 0; }
+
+// ---------------------------------------------------------------- frame loop: 30 a second, simulated in small steps
+let dbg = null, lastFrame = 0;
+if (DEBUG) { dbg = document.createElement('div'); dbg.id = 'dbg'; document.body.append(dbg); }
+function frame(now) {
+  requestAnimationFrame(frame);
+  if (now - lastFrame < 1000 / FPS - 2) return;
+  let dt = min(0.1, (now - lastFrame) / 1000) * TIME_SCALE; lastFrame = now; const all = dt;
+  while (dt > 0) { update(min(dt, 0.05)); dt -= 0.05; }
+  render(all);
+  if (dbg) dbg.textContent = director.name || '-';
+}
+function start() { resize(); addEventListener('resize', resize); requestAnimationFrame(frame); }
+
+// ---------------------------------------------------------------- glowing lines (WebGL2)
+// Everything is drawn in units: the screen is H = 1000 high and W wide. Each line is one instanced quad and the shader
+// works out the distance to it, so lines and their glow are sharp at any size. Lines blend with MAX: joints don't flare.
+let W = 1600, H = 1000, S = 1;                                  // S: device pixels per unit
+const canvas = document.getElementById('c');
+const gl = canvas.getContext('webgl2', { antialias: false, alpha: false, powerPreference: 'low-power' });
+canvas.addEventListener('webglcontextlost', () => setTimeout(() => location.reload(), 1500));
+const LMAX = 40000, LF = 10, LB = new Float32Array(LMAX * LF), TMAX = 60000, TB = new Float32Array(TMAX * 6);
+let ln = 0, tn = 0, batches = [], M = null, GLOW = num('glow', 1, 0, 3), HOT = 0.55, FADE = 1;      // M: current transform, FADE: multiplies everything drawn
+const U = {}; let progs = {}, vaoL, vaoT, vaoN, bufL, bufT, lightTex, lightFB, bakeTex, bakeFB, LW = 1, LH = 1;
+const GLSL = `#version 300 es
+precision highp float;
+uniform vec2 res; uniform float px, time, glow, hot, bright; uniform vec4 v[6]; uniform sampler2D light, baked;
+float h21(vec2 p) { p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }
+float vn(vec2 p) { vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f); return mix(mix(h21(i), h21(i + vec2(1, 0)), f.x), mix(h21(i + vec2(0, 1)), h21(i + vec2(1, 1)), f.x), f.y); }
+float fbm(vec2 p) { float a = 0.5, s = 0.0; for (int i = 0; i < 5; i++) { s += a * vn(p); p = p * 2.03 + 17.3; a *= 0.5; } return s; }
+`;
+function program(vs, fs) {
+  const p = gl.createProgram();
+  for (const [t, s] of [[gl.VERTEX_SHADER, vs], [gl.FRAGMENT_SHADER, fs]]) { const x = gl.createShader(t); gl.shaderSource(x, GLSL + s); gl.compileShader(x); if (!gl.getShaderParameter(x, gl.COMPILE_STATUS) && !gl.isContextLost()) throw new Error(gl.getShaderInfoLog(x)); gl.attachShader(p, x); }
+  gl.linkProgram(p); const u = {}; for (const n of ['res', 'px', 'time', 'glow', 'hot', 'bright', 'v', 'light', 'baked', 'wide']) u[n] = gl.getUniformLocation(p, n);
+  return { p, u };
+}
+const FULL = 'out vec2 uv; void main() { vec2 p = vec2(gl_VertexID == 1 ? 3. : -1., gl_VertexID == 2 ? 3. : -1.); uv = p * 0.5 + 0.5; gl_Position = vec4(p, 0, 1); }';
+// bg: body of "vec3 bg(vec2 p, vec2 q)", p in units from the top left, q = 0..1; bake: the same, drawn once per window size
+function initLines(bg, bake) {
+  if (!gl) { document.body.style.background = '#04060c'; return false; }
+  progs.line = program(`layout(location=0) in vec4 s; layout(location=1) in vec2 wg; layout(location=2) in vec4 c; uniform float wide; out vec2 q; out vec4 col; flat out vec3 lw;
+    void main() { vec2 d = s.zw - s.xy; float l = length(d); vec2 t = l > 0.0001 ? d / l : vec2(1, 0), n = vec2(-t.y, t.x); float g = wide > 0.0 ? wide : wg.y, r = wg.x + g + px;
+      vec2 k = vec2(gl_VertexID & 1, gl_VertexID >> 1); q = vec2(mix(-r, l + r, k.x), mix(-r, r, k.y)); vec2 p = s.xy + t * q.x + n * q.y;
+      col = c; lw = vec3(l, wg.x, g); gl_Position = vec4(p / res * 2.0 - 1.0, 0, 1); gl_Position.y *= -1.0; }`,
+  `in vec2 q; in vec4 col; flat in vec3 lw; uniform float wide; out vec4 o;
+    void main() { float d = length(vec2(max(0.0, max(-q.x, q.x - lw.x)), q.y)), w = max(lw.y, px * 0.55), thin = min(1.0, lw.y / (px * 0.55)); float h = max(0.0, 1.0 - max(0.0, d - w) / (lw.z + 0.001));
+      if (wide > 0.0) { o = vec4(col.rgb * h * h * h * 0.2 * min(1.0, 0.03 + lw.x / 110.0) * min(1.0, 0.35 + lw.y * 0.25), 1); return; }
+      float core = smoothstep(w + px * 0.6, w - px * 0.6, d) * thin; float m = max(col.r, max(col.g, col.b));
+      o = vec4(mix(col.rgb, vec3(m), hot * core * col.a) * core + col.rgb * (h * h * h * 0.42 + h * h * h * h * h * h * 0.25) * glow * thin, 1); o.rgb *= bright; }`);
+  progs.tri = program('layout(location=0) in vec2 s; layout(location=1) in vec4 c; out vec4 col; void main() { col = c; gl_Position = vec4(s / res * 2.0 - 1.0, 0, 1); gl_Position.y *= -1.0; }', 'in vec4 col; out vec4 o; void main() { o = vec4(col.rgb * bright, col.a); }');
+  const page = body => program(FULL, `in vec2 uv; out vec4 o; vec3 bg(vec2 p, vec2 q) { ${body} } void main() { vec2 q = vec2(uv.x, 1.0 - uv.y); vec3 c = bg(q * res, q); o = vec4(c * bright + (h21(gl_FragCoord.xy * 0.731 + fract(time)) - 0.5) / 220.0, 1); }`);
+  progs.bg = page(bg); if (bake) progs.bake = page(bake);
+  vaoN = gl.createVertexArray();
+  vaoL = gl.createVertexArray(); gl.bindVertexArray(vaoL); bufL = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, bufL); gl.bufferData(gl.ARRAY_BUFFER, LB.byteLength, gl.DYNAMIC_DRAW);
+  for (let i = 0; i < 3; i++) { gl.enableVertexAttribArray(i); gl.vertexAttribDivisor(i, 1); }
+  vaoT = gl.createVertexArray(); gl.bindVertexArray(vaoT); bufT = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, bufT); gl.bufferData(gl.ARRAY_BUFFER, TB.byteLength, gl.DYNAMIC_DRAW);
+  gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 24, 0); gl.enableVertexAttribArray(1); gl.vertexAttribPointer(1, 4, gl.FLOAT, false, 24, 8);
+  return true;
+}
+function target(w, h) {
+  const t = gl.createTexture(), f = gl.createFramebuffer(); gl.bindTexture(gl.TEXTURE_2D, t); gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+  for (const [k, x] of [[gl.TEXTURE_MIN_FILTER, gl.LINEAR], [gl.TEXTURE_MAG_FILTER, gl.LINEAR], [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE]]) gl.texParameteri(gl.TEXTURE_2D, k, x);
+  gl.bindFramebuffer(gl.FRAMEBUFFER, f); gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, t, 0); gl.bindFramebuffer(gl.FRAMEBUFFER, null); return [t, f];
+}
+let VARS = new Float32Array(24);                                // v[0..5] in the background shader
+function use(p) {
+  gl.useProgram(p.p); const u = p.u; gl.uniform2f(u.res, W, H); gl.uniform1f(u.px, 1 / S); gl.uniform1f(u.time, world.t % 3600); gl.uniform1f(u.glow, GLOW); gl.uniform1f(u.hot, HOT); gl.uniform1f(u.bright, BRIGHT);
+  if (u.v) gl.uniform4fv(u.v, VARS); if (u.light) gl.uniform1i(u.light, 0); if (u.baked) gl.uniform1i(u.baked, 1); if (u.wide) gl.uniform1f(u.wide, 0);
+}
+function sizeLines() {                                          // returns false when nothing changed
+  if (!gl) return false;
+  const dpr = window.devicePixelRatio || 1, w = max(1, round(innerWidth * dpr)), h = max(1, round(innerHeight * dpr));
+  if (canvas.width === w && canvas.height === h && lightTex) return false;
+  canvas.width = w; canvas.height = h; S = h / H; W = w / S;
+  if (W < 620) { S = w / 620; W = 620; H = h / S; } else if (H !== 1000) { H = 1000; S = h / H; W = w / S; }        // very narrow windows
+  for (const t of [lightTex, bakeTex]) if (t) gl.deleteTexture(t); for (const f of [lightFB, bakeFB]) if (f) gl.deleteFramebuffer(f);
+  LW = max(8, round(w / 12)); LH = max(8, round(h / 12)); [lightTex, lightFB] = target(LW, LH);
+  if (progs.bake) { [bakeTex, bakeFB] = target(w, h); gl.bindFramebuffer(gl.FRAMEBUFFER, bakeFB); gl.viewport(0, 0, w, h); gl.disable(gl.BLEND); gl.bindVertexArray(vaoN); use(progs.bake); gl.uniform1f(progs.bake.u.bright, 1); gl.drawArrays(gl.TRIANGLES, 0, 3); gl.bindFramebuffer(gl.FRAMEBUFFER, null); }
+  return true;
+}
+function begin() { ln = tn = 0; batches = []; M = null; FADE = 1; }
+function batch(kind, at, n) { const b = batches[batches.length - 1]; if (b && b.kind === kind) b.n += n; else batches.push({ kind, at, n }); }
+// c = [r, g, b], a = brightness, g = how far it glows
+function line(x0, y0, x1, y1, w, c, a = 1, g = 14) {
+  if (ln >= LMAX || (a *= FADE) <= 0.003) return;
+  if (M) { const [m0, m1, m2, m3, m4, m5] = M, a0 = x0, a1 = x1; x0 = m0 * a0 + m2 * y0 + m4; y0 = m1 * a0 + m3 * y0 + m5; x1 = m0 * a1 + m2 * y1 + m4; y1 = m1 * a1 + m3 * y1 + m5; }
+  const r = w + g; if ((x0 < -r && x1 < -r) || (x0 > W + r && x1 > W + r) || (y0 < -r && y1 < -r) || (y0 > H + r && y1 > H + r)) return;
+  const i = ln * LF; LB[i] = x0; LB[i + 1] = y0; LB[i + 2] = x1; LB[i + 3] = y1; LB[i + 4] = w * 0.5; LB[i + 5] = g; LB[i + 6] = c[0] * a; LB[i + 7] = c[1] * a; LB[i + 8] = c[2] * a; LB[i + 9] = min(1, a);
+  batch('l', ln++, 1);
+}
+const dot = (x, y, r, c, a = 1, g = 14) => line(x, y, x, y, r * 2, c, a, g);
+function path(p, w, c, a = 1, g = 14, closed = false) { for (let i = 0; i + 3 < p.length; i += 2) line(p[i], p[i + 1], p[i + 2], p[i + 3], w, c, a, g); if (closed && p.length > 4) line(p[p.length - 2], p[p.length - 1], p[0], p[1], w, c, a, g); }
+function tri(x0, y0, x1, y1, x2, y2, c, a = 1) {
+  if (tn + 3 > TMAX) return; const A = a * (a < 1 ? FADE : 1);
+  for (let [x, y] of [[x0, y0], [x1, y1], [x2, y2]]) { if (M) [x, y] = [M[0] * x + M[2] * y + M[4], M[1] * x + M[3] * y + M[5]]; const i = tn++ * 6; TB[i] = x; TB[i + 1] = y; TB[i + 2] = c[0]; TB[i + 3] = c[1]; TB[i + 4] = c[2]; TB[i + 5] = A; }
+  batch('t', tn - 3, 3);
+}
+function fill(p, c, a = 1) { for (let i = 2; i + 3 < p.length; i += 2) tri(p[0], p[1], p[i], p[i + 1], p[i + 2], p[i + 3], c, a); }     // a fan: convex shapes, or shapes that see all of themselves from p[0]
+const box = (x, y, w, h, c, a = 1) => fill([x, y, x + w, y, x + w, y + h, x, y + h], c, a);
+function at(x, y, sx, sy, rot, fn) {                            // draws fn moved, scaled and turned
+  const o = M, k = cos(rot), q = sin(rot), n = [k * sx, q * sx, -q * sy, k * sy, x, y];
+  M = o ? [o[0] * n[0] + o[2] * n[1], o[1] * n[0] + o[3] * n[1], o[0] * n[2] + o[2] * n[3], o[1] * n[2] + o[3] * n[3], o[0] * x + o[2] * y + o[4], o[1] * x + o[3] * y + o[5]] : n; fn(); M = o;
+}
+function circle(x, y, r, n = 0, a0 = 0, a1 = TAU, ry = r) { n = n || max(10, min(90, ceil(sqrt(r) * 4 * abs(a1 - a0) / TAU))); const p = []; for (let i = 0; i <= n; i++) { const a = a0 + (a1 - a0) * i / n; p.push(x + cos(a) * r, y + sin(a) * ry); } return p; }
+const length = p => { let l = 0; for (let i = 0; i + 3 < p.length; i += 2) l += hypot(p[i + 2] - p[i], p[i + 3] - p[i + 1]); return l; };
+function trim(p, a, b) {                                        // the part of a path between fractions a and b of its length
+  const L = length(p), A = a * L, B = b * L, o = []; if (B <= A) return o; let l = 0;
+  for (let i = 0; i + 3 < p.length; i += 2) {
+    const d = hypot(p[i + 2] - p[i], p[i + 3] - p[i + 1]), k0 = clamp((A - l) / (d || 1)), k1 = clamp((B - l) / (d || 1)); 
+    if (l + d >= A && l <= B) { if (!o.length) o.push(lerp(p[i], p[i + 2], k0), lerp(p[i + 1], p[i + 3], k0)); o.push(lerp(p[i], p[i + 2], k1), lerp(p[i + 1], p[i + 3], k1)); }
+    l += d;
+  }
+  return o;
+}
+function along(p, k) { let l = clamp(k) * length(p); for (let i = 0; i + 3 < p.length; i += 2) { const dx = p[i + 2] - p[i], dy = p[i + 3] - p[i + 1], d = hypot(dx, dy); if (l <= d || i + 5 >= p.length) { const q = d ? min(1, l / d) : 0; return [p[i] + dx * q, p[i + 1] + dy * q, atan2(dy, dx)]; } l -= d; } return [p[0], p[1], 0]; }
+function soften(p, n = 2, closed = false) {                     // rounds the corners
+  for (; n > 0; n--) { const o = [], N = p.length / 2; if (!closed) o.push(p[0], p[1]); for (let i = 0; i < (closed ? N : N - 1); i++) { const j = (i + 1) % N, x0 = p[i * 2], y0 = p[i * 2 + 1], x1 = p[j * 2], y1 = p[j * 2 + 1]; if (closed || i > 0) o.push(lerp(x0, x1, 0.25), lerp(y0, y1, 0.25)); if (closed || i < N - 2) o.push(lerp(x0, x1, 0.75), lerp(y0, y1, 0.75)); } if (!closed) o.push(p[p.length - 2], p[p.length - 1]); p = o; }
+  if (closed) p = [...p, p[0], p[1]]; return p;
+}
+function present(withLight = false, wide = 150) {
+  if (!gl) return;
+  gl.bindBuffer(gl.ARRAY_BUFFER, bufL); gl.bufferSubData(gl.ARRAY_BUFFER, 0, LB, 0, ln * LF); gl.bindBuffer(gl.ARRAY_BUFFER, bufT); if (tn) gl.bufferSubData(gl.ARRAY_BUFFER, 0, TB, 0, tn * 6);
+  const lines = (from, n) => { gl.bindVertexArray(vaoL); gl.bindBuffer(gl.ARRAY_BUFFER, bufL); const o = from * LF * 4, st = LF * 4; gl.vertexAttribPointer(0, 4, gl.FLOAT, false, st, o); gl.vertexAttribPointer(1, 2, gl.FLOAT, false, st, o + 16); gl.vertexAttribPointer(2, 4, gl.FLOAT, false, st, o + 24); gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, n); };
+  if (withLight) {                                              // the light the lines throw on what is behind them, small and soft
+    gl.bindFramebuffer(gl.FRAMEBUFFER, lightFB); gl.viewport(0, 0, LW, LH); gl.clearColor(0, 0, 0, 1); gl.clear(gl.COLOR_BUFFER_BIT); gl.enable(gl.BLEND); gl.blendEquation(gl.FUNC_ADD); gl.blendFunc(gl.ONE, gl.ONE);
+    use(progs.line); gl.uniform1f(progs.line.u.wide, wide); if (ln) lines(0, ln); gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+  }
+  gl.viewport(0, 0, canvas.width, canvas.height); gl.disable(gl.BLEND); gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, bakeTex || null); gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, lightTex);
+  gl.bindVertexArray(vaoN); use(progs.bg); gl.drawArrays(gl.TRIANGLES, 0, 3); gl.enable(gl.BLEND);
+  for (const b of batches) {
+    if (b.kind === 'l') { use(progs.line); gl.blendEquation(gl.MAX); gl.blendFunc(gl.ONE, gl.ONE); lines(b.at, b.n); }
+    else { use(progs.tri); gl.blendEquation(gl.FUNC_ADD); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA); gl.bindVertexArray(vaoT); gl.drawArrays(gl.TRIANGLES, b.at, b.n); }
+  }
+}
+
+// ---------------------------------------------------------------- an alphabet made of strokes (pairs of x 0..4, y 0..6)
+const STROKES = { A: '0602204246 0444', B: '00063645443303 0030414233', C: '4130100105163645', D: '00062645412000', E: '40000646 0333', F: '400006 0333', G: '41301001051636454323', H: '0006 4046 0343', I: '2026', J: '4045361605', K: '0006 400346', L: '000646', M: '0600234046', N: '06004640', O: '100105163645413010', P: '06003041423303', Q: '100105163645413010 2446', R: '06003041423303 1346', S: '413010010213334445361605', T: '0040 2026', U: '000516364540', V: '002640', W: '0016233640', X: '0046 4006', Y: '002340 2326', Z: '00400646',
+  0: '100105163645413010', 1: '112026', 2: '01103041420646', 3: '0110304142334445361605 1333', 4: '36300444', 5: '400003334445361605', 6: '4130100105163645443303', 7: '004016', 8: '103041423344453616050413020110 1333', 9: '0516364541301001021343',
+  '.': '2626', ',': '2617', '!': '2024 2626', '?': '01103041422324 2626', "'": '2021', '-': '1333', ':': '2222 2525', '/': '0640', '&': '4611203104051644', '+': '1333 2224', '=': '1232 1434', '(': '30212536', ')': '10212516', '*': '2125 1234 1432', '#': '1016 3036 0242 0444', '%': '0640 0111 3545', '<': '311335', '>': '113315', '"': '1011 3031', '_': '0646', '\u00b0': '1020211110', '$': '413010010213334445361605 2026', '\u2665': '2603011021304143 26'.replace(' ', ''), '@': '342313143443413010010516364 5'.replace(' ', '') };
+const FONT = {}; for (const k in STROKES) { const st = STROKES[k].split(' ').map(s => [...s].map(Number)); let a = 9, b = 0; for (const s of st) for (let i = 0; i < s.length; i += 2) { a = min(a, s[i]); b = max(b, s[i]); } FONT[k] = { st: st.map(s => s.map((v, i) => i % 2 ? v / 6 : (v - a) / 6)), w: (b - a) / 6 }; }
+const letters = s => [...String(s).normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[\u2018\u2019]/g, "'").replace(/[\u201c\u201d]/g, '"').replace(/\u00df/g, 'ss').toUpperCase()];
+const wide = s => { let x = 0; for (const c of letters(s)) x += (FONT[c] ? FONT[c].w : 0.33) + 0.26; return max(0, x - 0.26); };       // width of a text of size 1
+// Strokes of a text as paths; y is the top. align 0 left, 0.5 centre, 1 right.
+function lettering(s, x, y, size, align = 0.5, round = 0) {
+  const out = []; let cx = x - wide(s) * size * align, i = 0;
+  for (const c of letters(s)) { const g = FONT[c]; if (g) for (const st of g.st) { let p = st.map((v, k) => k % 2 ? y + v * size : cx + v * size); if (round && p.length > 4) p = soften(p, round, p[0] === p[p.length - 2] && p[1] === p[p.length - 1] && !!(p.length -= 2)); p.ch = i; out.push(p); } cx += ((g ? g.w : 0.33) + 0.26) * size; i++; }
+  return out;
+}
+function text(s, x, y, size, w, c, a = 1, align = 0.5, g = 12) { for (const p of lettering(s, x, y, size, align)) path(p, w, c, a, g); }
+function wrap(s, most) { const out = ['']; for (const w of String(s).split(/\s+/)) { const l = out[out.length - 1]; if (l && (l + ' ' + w).length > most) out.push(w); else out[out.length - 1] = l ? l + ' ' + w : w; } return out; }
+const fit = (s, size, room) => min(size, room / max(0.5, wide(s)));                 // text size that fits in `room`
+
+// ---------------------------------------------------------------- creatures as line drawings
+// Each returns paths (closed ones have .closed) for a phase p (0..1 is one step), facing right, feet at y = 0, about 1 high.
+const shut = p => { p.closed = true; return p; };
+function leg(hx, hy, fx, fy, a, b, bend) {                     // two bones from hip to foot
+  let d = min(hypot(fx - hx, fy - hy), (a + b) * 0.999), t = atan2(fy - hy, fx - hx), k = Math.acos(clamp((a * a + d * d - b * b) / (2 * a * d || 1), -1, 1)) * bend;
+  return [hx, hy, hx + cos(t + k) * a, hy + sin(t + k) * a, hx + cos(t) * d, hy + sin(t) * d];
+}
+const KINDS = {   // body length, depth, leg length, neck length + angle, head, tail, ears ...
+  horse: { L: 0.95, B: 0.3, G: 0.55, N: 0.48, A: -0.95, D: 0.3, tail: 'hair', ear: 0.09, mane: 1 }, unicorn: { L: 0.95, B: 0.3, G: 0.55, N: 0.48, A: -0.95, D: 0.3, tail: 'hair', ear: 0.08, mane: 1, horn: 1 },
+  deer: { L: 0.72, B: 0.24, G: 0.52, N: 0.4, A: -1.1, D: 0.22, tail: 'stub', ear: 0.1, antlers: 1 }, giraffe: { L: 0.62, B: 0.27, G: 0.6, N: 0.95, A: -1.2, D: 0.22, tail: 'tuft', ear: 0.07, knobs: 1, spots: 1 },
+  elephant: { L: 0.95, B: 0.55, G: 0.42, N: 0.12, A: -0.5, D: 0.36, tail: 'tuft', trunk: 1, stout: 1 }, bear: { L: 0.9, B: 0.42, G: 0.36, N: 0.2, A: -0.35, D: 0.3, tail: 'stub', ear: 0.06, stout: 1, round: 1 },
+  cat: { L: 0.62, B: 0.2, G: 0.28, N: 0.13, A: -0.75, D: 0.2, tail: 'up', ear: 0.1, puff: 1 }, dog: { L: 0.66, B: 0.23, G: 0.36, N: 0.2, A: -0.8, D: 0.27, tail: 'wag', ear: -0.14 },
+  fox: { L: 0.66, B: 0.2, G: 0.3, N: 0.16, A: -0.6, D: 0.28, tail: 'brush', ear: 0.12 }, lion: { L: 0.85, B: 0.29, G: 0.38, N: 0.16, A: -0.75, D: 0.26, tail: 'tuft', ruff: 1 },
+  sheep: { L: 0.62, B: 0.36, G: 0.24, N: 0.1, A: -0.3, D: 0.22, tail: 'stub', ear: -0.09, wool: 1 }, bull: { L: 0.95, B: 0.42, G: 0.38, N: 0.18, A: -0.35, D: 0.3, tail: 'tuft', horns: 1, stout: 1 },
+};
+function beast(kind, p, run = 0, still = 0) {
+  const o = KINDS[kind], out = [], mv = 1 - still, bob = sin(p * TAU * 2) * 0.018 * mv - (run ? abs(sin(p * TAU)) * 0.1 * run : 0), y0 = -o.G + bob, L = o.L, B = o.B, tilt = run ? sin(p * TAU) * 0.07 * run : 0;
+  const hy = y0 + tilt * 0.5, sy = y0 - tilt * 0.5, an = o.A + (run ? 0.25 : 0) + sin(p * TAU * 2) * 0.04 * mv, nx = L * 0.92 + cos(an) * o.N, ny = sy - B * 0.72 + sin(an) * o.N, D = o.D, ha = o.trunk ? 0.5 : an < -0.8 ? 0.42 : 0.3, hx = nx + cos(ha) * D, hy2 = ny + sin(ha) * D;
+  const px = -sin(ha), py = cos(ha), hw = D * (o.round || o.trunk ? 0.42 : 0.3);
+  let body = [0, hy - B * 0.25, 0.03, hy - B * 0.85, 0.16 * L, hy - B, L * 0.5, (hy + sy) / 2 - B * (kind === 'elephant' ? 1.08 : 0.92), L * 0.82, sy - B * 0.95, nx - 0.02, ny - 0.03, nx + cos(ha) * D * 0.4, ny + sin(ha) * D * 0.35 - 0.01, hx - px * hw * 0.35, hy2 - py * hw * 0.35, hx + px * hw * 0.7, hy2 + py * hw * 0.7, nx + cos(ha) * D * 0.35 + px * hw * 1.25, ny + sin(ha) * D * 0.35 + py * hw * 1.25, L * 1.01, sy - B * 0.35, L * 0.9, sy + B * 0.08, L * 0.5, (hy + sy) / 2 + B * (o.stout ? 0.12 : 0), L * 0.18, hy - B * 0.02];
+  if (o.puff) { const cx = L * 1.02, cy = (hy + sy) / 2 - B * 1.12 + sin(p * TAU * 2) * 0.012 * mv, r = 0.135, e = (s, u) => [cx + s * r * 0.98, cy - r * 0.18, cx + s * r * 0.92, cy - r * 1.55, cx + s * r * 0.28, cy - r * 0.98]; out.push(shut(soften([0, hy - B * 0.25, 0.02, hy - B * 0.85, 0.14 * L, hy - B, L * 0.5, (hy + sy) / 2 - B * 0.88, L * 0.84, sy - B * 0.98, L * 1.06, sy - B * 0.7, L * 0.98, sy - B * 0.1, L * 0.86, sy + B * 0.06, L * 0.5, (hy + sy) / 2, L * 0.18, hy - B * 0.02], 2, true)), shut(circle(cx, cy, r, 22, 0, TAU, r * 0.88)), e(-1), e(1), [cx - 0.02, cy + 0.03, cx + 0.02, cy + 0.03, cx, cy + 0.05, cx - 0.02, cy + 0.03], circle(cx - r * 0.42, cy - 0.01, 0.012, 8), circle(cx + r * 0.42, cy - 0.01, 0.012, 8)); for (const s of [-1, 1]) for (const v of [-0.02, 0.03]) out.push([cx + s * r * 0.55, cy + 0.045, cx + s * r * 1.55, cy + 0.04 + v]); }
+  else if (o.wool) { const c = []; for (let i = 0; i < 44; i++) { const a = i / 44 * TAU, r = 1 + 0.07 * abs(sin(a * 5.5)); c.push(L * 0.46 + cos(a) * L * 0.56 * r, y0 - B * 0.45 + sin(a) * B * 0.66 * r); } out.push(shut(c), shut(soften([nx - 0.02, ny - 0.02, hx, hy2 - 0.05, hx + 0.02, hy2 + 0.05, nx + 0.03, ny + 0.16], 2, true))); } else out.push(shut(soften(body, 2, true)));
+  const foot = (hipx, hipy, ph, front) => { const c = (p + ph) % 1, sw = (run ? 0.34 : 0.17) * o.G / 0.5, lift = (run ? 0.2 : 0.1) * o.G / 0.5; const st = 0.55; const u = c < st ? c / st : (c - st) / (1 - st), fx = hipx + (c < st ? lerp(sw, -sw, u) : lerp(-sw, sw, u)) * mv + (front ? 0.02 : -0.01), fy = -(c < st ? 0 : sin(u * Math.PI) * lift) * mv + (run ? min(0, bob + 0.03) : 0); const g = leg(hipx, hipy, fx, fy, o.G * 0.56, o.G * 0.56, front ? -1 : 1); g.push(g[4] + 0.045, g[5]); return g; };
+  const q = run ? [0, 0.12, 0.5, 0.62] : [0, 0.5, 0.25, 0.75];
+  if (o.stout) for (const [x, ph, f] of [[0.12 * L, q[0], 0], [0.24 * L, q[1], 0], [0.76 * L, q[2], 1], [0.9 * L, q[3], 1]]) { const g = foot(x, (f ? sy : hy) + 0.02, ph, f), w = 0.055; out.push([g[0] - w, g[1], g[2] - w, g[3], g[4] - w, g[5], g[4] + w, g[5], g[2] + w, g[3], g[0] + w, g[1]]); }
+  else for (const [x, ph, f] of [[0.1 * L, q[0], 0], [0.17 * L, q[1], 0], [0.8 * L, q[2], 1], [0.88 * L, q[3], 1]]) out.push(foot(x, (f ? sy : hy) - B * 0.12, ph, f));
+  const sw = sin(p * TAU * (o.tail === 'wag' ? 3 : 1)), ty = hy - B * 0.75;
+  out.push(soften({ hair: [0.01, ty, -0.12, ty - 0.02 - run * 0.08, -0.2 - run * 0.14, ty + 0.16 - run * 0.14, -0.17 - run * 0.26, ty + 0.38 - run * 0.3 + sw * 0.04], stub: [0.01, ty, -0.05, ty - 0.05, -0.07, ty + 0.03], tuft: [0.01, ty, -0.09, ty + 0.1, -0.1 + sw * 0.06, ty + 0.32, -0.06 + sw * 0.1, ty + 0.37, -0.14 + sw * 0.1, ty + 0.38, -0.1 + sw * 0.06, ty + 0.32], up: [0.01, ty, -0.12, ty - 0.02, -0.14 + sw * 0.03, ty - 0.24, -0.05 + sw * 0.08, ty - 0.36], wag: [0.01, ty, -0.12 + sw * 0.02, ty - 0.12, -0.12 + sw * 0.07, ty - 0.27], brush: [0.01, ty, -0.16, ty + 0.0 + sw * 0.03, -0.42, ty - 0.1 + sw * 0.06, -0.5, ty - 0.02 + sw * 0.06, -0.34, ty + 0.1 + sw * 0.04, -0.08, ty + 0.1, 0.01, ty + 0.05] }[o.tail], 2));
+  const ex = nx + 0.01, ey = ny - 0.03;
+  if (o.puff) { out.eye = [L * 1.02 + 0.057, (hy + sy) / 2 - B * 1.12 - 0.01]; out.top = [L * 1.02, (hy + sy) / 2 - B * 1.12 - 0.135]; return out; }
+  if (o.ear > 0) for (const d of [0, 0.075]) out.push(o.round ? circle(ex + d, ey - 0.02, o.ear * 0.8, 10, Math.PI, TAU) : [ex + d - 0.03, ey + 0.02, ex + d - 0.02, ey - o.ear, ex + d + 0.035, ey + 0.01]); else if (o.ear < 0) out.push(soften([ex + 0.02, ey + 0.03, ex - 0.06, ey + 0.02, ex - 0.07, ey - o.ear + 0.02, ex + 0.01, ey - o.ear, ex + 0.05, ey + 0.05], 1));
+  if (o.mane) out.push(soften([L * 0.78, sy - B * 0.97, L * 0.86, sy - B * 1.05 - o.N * 0.2, nx - 0.13 - run * 0.05, ny + 0.12, nx - 0.09 - run * 0.05, ny - 0.04, nx + 0.03, ny - 0.03], 2));
+  if (o.horn) out.push([nx + 0.05, ny - 0.01, nx + 0.17, ny - 0.27, nx + 0.1, ny + 0.02]);
+  if (o.antlers) for (const d of [-0.02, 0.05]) out.push([ex + d, ey, ex + d - 0.06, ey - 0.17, ex + d + 0.02, ey - 0.32], [ex + d - 0.035, ey - 0.1, ex + d + 0.06, ey - 0.18], [ex + d - 0.05, ey - 0.18, ex + d - 0.14, ey - 0.28]);
+  if (o.knobs) out.push([ex, ey, ex - 0.02, ey - 0.09], [ex + 0.05, ey, ex + 0.04, ey - 0.09]);
+  if (o.spots) for (const [u, v] of [[0.25, 0.5], [0.5, 0.65], [0.72, 0.45], [0.45, 0.3]]) out.push(shut([L * u - 0.05, y0 - B * v, L * u, y0 - B * v - 0.05, L * u + 0.05, y0 - B * v + 0.01, L * u, y0 - B * v + 0.05]));
+  if (o.horns) out.push(soften([ex - 0.02, ey, ex + 0.02, ey - 0.12, ex + 0.14, ey - 0.14], 1), soften([ex + 0.06, ey + 0.02, ex + 0.12, ey - 0.08, ex + 0.24, ey - 0.08], 1));
+  if (o.ruff) { const c = []; for (let i = 0; i <= 22; i++) { const a = i / 22 * TAU, r = i % 2 ? 0.2 : 0.26; c.push(nx + 0.03 + cos(a) * r, ny + 0.05 + sin(a) * r); } out.push(shut(c)); }
+  if (o.trunk) out.push(soften([hx, hy2 - 0.05, hx + 0.12, hy2 + 0.12, hx + 0.09 + sw * 0.03, hy2 + 0.33, hx + 0.16 + sw * 0.06, hy2 + 0.44, hx + 0.24 + sw * 0.06, hy2 + 0.4], 2), soften([hx - 0.02, hy2 + 0.08, hx + 0.08, hy2 + 0.2, hx + 0.2, hy2 + 0.16], 1), shut(soften([nx - 0.02, ny - 0.02, nx - 0.2, ny - 0.02 + sw * 0.02, nx - 0.24, ny + 0.2, nx - 0.1, ny + 0.32, nx + 0.03, ny + 0.16], 2, true)));
+  const e = [nx + cos(ha) * D * 0.42 + px * hw * 0.3, ny + sin(ha) * D * 0.42 + py * hw * 0.3]; out.eye = e; out.nose = [hx, hy2]; out.top = [nx, ny]; return out;
+}
+function person(p, pose = 'walk') {                             // 1 high
+  const w = pose === 'walk' ? 1 : 0, r = pose === 'run' ? 1 : 0, m = w + r, s = sin(p * TAU), bob = -abs(cos(p * TAU)) * 0.02 * m, hy = -0.46 + bob + (pose === 'sit' ? 0.24 : 0), lean = r * 0.12 + w * 0.02, nx = lean, ny = hy - 0.3, out = [];
+  const step = ph => { const c = (p + ph) % 1, st = 0.55, u = c < st ? c / st : (c - st) / (1 - st), R = r ? 0.27 : 0.17; return c < st ? [lerp(R, -R, u), 0] : [lerp(-R, R, u), -sin(u * Math.PI) * (r ? 0.2 : 0.08)]; };
+  const L = ([x, y], b = -1) => { const g = leg(0, hy, x, y, 0.24, 0.24, b); g.push(g[4] + 0.06, g[5]); return g; };
+  if (m) out.push(L(step(0)), L(step(0.5))); else if (pose === 'sit') out.push([0, hy, 0.2, hy - 0.02, 0.22, 0, 0.28, 0], [0, hy, 0.17, hy + 0.01, 0.17, 0, 0.23, 0]); else if (pose === 'dance') out.push(L([0.1 + s * 0.06, min(0, s * 0.08)]), L([-0.1 + s * 0.06, min(0, -s * 0.08)], 1)); else out.push(L([0.07, 0]), L([-0.05, 0]));
+  out.push([0, hy, nx, ny]); const A = (x, y, b) => leg(nx, ny + 0.03, nx + x, ny + 0.03 + y, 0.16, 0.16, b);
+  if (m) out.push(A(s * (0.17 + r * 0.06), 0.24 - r * 0.08, 1), A(-s * (0.17 + r * 0.06), 0.24 - r * 0.08, 1)); else if (pose === 'wave') out.push(A(0.13 + s * 0.05, -0.24, -1), A(-0.06, 0.28, 1)); else if (pose === 'dance') out.push(A(0.2, -0.12 - s * 0.14, 1), A(-0.2, -0.12 + s * 0.14, -1)); else if (pose === 'point') out.push(A(0.29, -0.1, 1), A(-0.06, 0.28, 1)); else if (pose === 'hold') out.push(A(0.25, 0.06, -1), A(0.23, 0.1, -1)); else if (pose === 'cheer') out.push(A(0.12, -0.26 + s * 0.02, -1), A(-0.12, -0.26 - s * 0.02, 1)); else out.push(A(0.08, 0.27, 1), A(-0.06, 0.28, 1));
+  out.push(shut(circle(nx + lean * 0.3 + 0.01, ny - 0.115, 0.085, 14))); out.hand = out[3].slice(-2); out.head = [nx, ny - 0.2]; return out;
+}
+function bird(p, glide = 0) { const f = sin(p * TAU) * (1 - glide) + glide * 0.35, w = (z, d) => soften([0.02 + d, -0.02, -0.02 + d, -0.2 * f * z, -0.12 + d, -0.42 * f * z + 0.04, -0.3 + d, -0.5 * f * z + 0.12, -0.12 + d, -0.14 * f * z + 0.03, -0.14 + d, 0.02], 2);
+  return [shut(soften([0.36, -0.04, 0.24, -0.1, 0.1, -0.06, -0.12, -0.02, -0.34, -0.03, -0.3, 0.05, -0.08, 0.08, 0.12, 0.05, 0.24, 0], 2, true)), w(1, 0.08), w(0.92, 0.18), [0.34, -0.06, 0.43, -0.03, 0.34, -0.01]]; }
+function swan(p) { const o = bird(p); o[0] = shut(soften([-0.42, 0.0, -0.28, -0.08, 0.05, -0.08, 0.3, -0.07, 0.62, -0.1, 0.72, -0.12, 0.8, -0.08, 0.7, -0.05, 0.4, 0.0, 0.2, 0.07, -0.1, 0.1], 2, true)); o[3] = [0.79, -0.09, 0.87, -0.05, 0.77, -0.05]; return o; }
+function whale(p) { const s = sin(p * TAU) * 0.09, o = [shut(soften([0.98, -0.12, 0.9, -0.3, 0.6, -0.4, 0.2, -0.36, -0.3, -0.2 + s * 0.3, -0.72, -0.12 + s, -0.98, -0.3 + s * 1.8, -1.08, -0.28 + s * 1.8, -0.9, -0.08 + s * 1.3, -1.06, 0.1 + s * 1.8, -0.96, 0.12 + s * 1.8, -0.7, 0.0 + s, -0.2, 0.1 + s * 0.2, 0.4, 0.14, 0.82, 0.08, 0.96, 0], 2, true)), soften([0.98, -0.1, 0.7, -0.06, 0.55, -0.14], 1), soften([0.3, 0.06, 0.16, 0.26 + s, 0.04, 0.28 + s, 0.12, 0.08], 1)]; for (let i = 0; i < 4; i++) o.push(soften([0.84 - i * 0.02, 0.02 + i * 0.025, 0.5, 0.05 + i * 0.022, 0.24 + i * 0.05, 0.05 + i * 0.015], 1)); o.eye = [0.6, -0.17]; return o; }
+function fish(p) { const s = sin(p * TAU) * 0.1; const o = [shut(soften([0.5, 0, 0.3, -0.17, 0, -0.21, -0.3, -0.08 + s * 0.4, -0.55, -0.22 + s, -0.47, 0 + s, -0.55, 0.2 + s, -0.3, 0.08 + s * 0.4, 0, 0.2, 0.3, 0.16], 2, true)), soften([0.12, -0.2, -0.02, -0.32, -0.16, -0.17], 1), soften([0.22, -0.13, 0.15, 0, 0.22, 0.13], 1), soften([0.08, 0.03, -0.06, 0.1, -0.05, 0]) ]; o.eye = [0.35, -0.04]; return o; }
+function rabbit(p) { const j = max(0, sin(p * TAU)) * 0.3, s = cos(p * TAU) * (j > 0 ? 1 : 0), y = -j; const o = [shut(soften([-0.3, y - 0.1, -0.28, y - 0.32, -0.05, y - 0.42, 0.14, y - 0.36, 0.2, y - 0.46, 0.32, y - 0.5, 0.45, y - 0.4, 0.42, y - 0.31, 0.26, y - 0.27, 0.2, y - 0.1, -0.05, y - 0.05], 2, true)), soften([0.24, y - 0.48, 0.12 - s * 0.06, y - 0.7, 0.1 - s * 0.1, y - 0.86, 0.22 - s * 0.05, y - 0.72, 0.3, y - 0.5], 2), soften([0.3, y - 0.49, 0.26 - s * 0.05, y - 0.74, 0.29 - s * 0.08, y - 0.88, 0.36 - s * 0.03, y - 0.72, 0.36, y - 0.48], 2), soften([-0.2, y - 0.12, -0.24 - s * 0.1, y - 0.03 + max(0, s) * 0.08, -0.02 - s * 0.24, y + s * 0.07, 0.04 - s * 0.24, y], 1), [0.16, y - 0.14, 0.2 + s * 0.14, y - s * 0.04, 0.26 + s * 0.14, y - s * 0.04], shut(circle(-0.33, y - 0.18, 0.06, 10))]; o.eye = [0.34, y - 0.42]; return o; }
+function butterfly(p) { const k = 0.35 + 0.65 * abs(sin(p * TAU / 2)), o = [[0, -0.2, 0, 0.18], soften([0, -0.2, 0.05, -0.32, 0.12, -0.36], 1), soften([0, -0.2, -0.05, -0.32, -0.12, -0.36], 1)]; for (const s of [-1, 1]) o.push(shut(soften([0, -0.1, 0.18 * s * k, -0.42, 0.42 * s * k, -0.4, 0.4 * s * k, -0.12, 0.1 * s * k, 0.02], 2, true)), shut(soften([0, 0.02, 0.22 * s * k, 0.02, 0.32 * s * k, 0.22, 0.16 * s * k, 0.36, 0.02 * s * k, 0.12], 2, true))); return o; }
+function ufo(p) { const o = [shut(circle(0, 0, 0.5, 32, 0, TAU, 0.13)), circle(0, -0.06, 0.24, 16, Math.PI, TAU, 0.24), circle(0, 0.03, 0.34, 20, 0.2, Math.PI - 0.2, 0.13)]; o.lamps = [0, 1, 2, 3, 4].map(i => { const a = 0.35 + i * 0.61; return [cos(a) * 0.42, sin(a) * 0.09 + 0.01]; }); return o; }
+function rocket() { return [shut(soften([0, -0.6, 0.14, -0.38, 0.16, -0.05, 0.12, 0.2, -0.12, 0.2, -0.16, -0.05, -0.14, -0.38], 2, true)), shut(circle(0, -0.22, 0.065, 12)), [0.14, 0.02, 0.28, 0.2, 0.27, 0.34, 0.11, 0.2], [-0.14, 0.02, -0.28, 0.2, -0.27, 0.34, -0.11, 0.2], [-0.13, -0.38, 0.13, -0.38]]; }
+const FIG = { person, bird, swan, whale, fish, rabbit, butterfly, ufo, rocket }; for (const k in KINDS) FIG[k] = (p, run, still) => beast(k, p, run, still);
+function sketch(paths, w, c, a = 1, g = 12) { for (const p of paths) path(p, w, c, a, g, p.closed); if (paths.eye) dot(paths.eye[0], paths.eye[1], w * 0.8, c, a, g); }      // use inside at(): widths stay in units
+
+const LAND = params.get('land') || 'auto', FLY = num('fly', 1, 0, 5), TH = num('line', 1, 0.3, 4);
+const LOOKS = {        // land, far land, sky thing, and a few more for creatures and words
+  arcade: { g: [0.1, 0.55, 1], f: [0.45, 0.15, 0.9], sun: [1, 0.3, 0.6], c: [[0.2, 1, 0.75], [1, 0.8, 0.25], [1, 0.35, 0.65], [0.4, 0.8, 1], [1, 0.5, 0.25]], sky: [0.05, 0.02, 0.13] },
+  sunset: { g: [1, 0.28, 0.55], f: [0.55, 0.12, 0.75], sun: [1, 0.62, 0.2], c: [[1, 0.8, 0.35], [1, 0.45, 0.35], [0.95, 0.4, 0.85], [0.6, 0.6, 1]], sky: [0.13, 0.03, 0.1] },
+  ice: { g: [0.3, 0.75, 1], f: [0.12, 0.3, 0.75], sun: [0.75, 0.95, 1], c: [[0.7, 1, 1], [0.45, 0.75, 1], [0.8, 0.8, 1], [0.4, 1, 0.9]], sky: [0.01, 0.05, 0.11] },
+  green: { g: [0.12, 0.95, 0.35], f: [0.05, 0.4, 0.18], sun: [0.35, 1, 0.5], c: [[0.35, 1, 0.5]], sky: [0, 0.045, 0.02] },
+  amber: { g: [1, 0.58, 0.08], f: [0.45, 0.22, 0.02], sun: [1, 0.72, 0.25], c: [[1, 0.72, 0.25]], sky: [0.05, 0.025, 0] },
+  mono: { g: [0.7, 0.76, 0.85], f: [0.28, 0.31, 0.38], sun: [0.95, 0.97, 1], c: [[0.92, 0.95, 1]], sky: [0.025, 0.028, 0.04] },
+};
+const LOOK = LOOKS[params.get('color')] || (params.get('color') === 'random' ? LOOKS[pick(Object.keys(LOOKS))] : LOOKS.arcade);
+const tint = i => LOOK.c[((i % LOOK.c.length) + LOOK.c.length) % LOOK.c.length], WHITE = mix(LOOK.c[0], [1, 1, 1], 0.7), BACK = LOOK.sky.map(v => v * 0.3);
+const HOPE = bag(['HELLO', 'INSERT COIN', 'PLAYER ONE READY', 'NICE FLYING', 'STAY IN THE LINES', 'GO ANYWHERE', 'YOU ARE HERE', 'DRAW SOMETHING', 'WOW', 'LEVEL 2', 'BONUS NAP', 'HIGH SCORE: YOU', 'KEEP GOING', 'ALL LINES LEAD HOME', 'TAKE THE SCENIC ROUTE', 'GOOD DAY, HUMAN', 'NO STRAIGHT ANSWERS', 'SHARP TODAY', 'DRINK SOME WATER']);
+const msg = () => message(HOPE);
+
+// ---------------------------------------------------------------- the land
+const HZ = 0.53, F = 700, CAM = 1.6, NEAR = 2.1, FAR = 27;
+const land = { z: 0, from: 'hills', to: 'hills', k: 1, left: rand(70, 130), dim: 1, dimTo: 1, rings: [], speed: 1, speedTo: 1, lift: 0, mx: 0, mz: 5, sun: 0, sunTo: 1, thing: 'sun', shift: 0, flat: 0, flatTo: 0 };
+const LANDS = ['hills', 'sea', 'city', 'ridges', 'canyon'];
+land.from = land.to = LANDS.includes(LAND) ? LAND : pick(LANDS);
+const nz = (x, z) => sin(x * 0.7 + sin(z * 0.31) * 2) * 0.5 + sin(z * 0.53 + x * 0.29) * 0.5 + sin(x * 1.9 - z * 0.83) * 0.25;
+const RISE = {
+  hills: (x, z) => { const s = smooth(2.5, 9, abs(x)); return s * (0.9 + nz(x, z) * 1.1 + smooth(8, 20, abs(x)) * 2.2) + 0.05 * nz(x * 2, z); },
+  sea: (x, z, Z) => (sin(x * 0.8 + world.t * 0.9) * 0.16 + sin(z * 0.9 - x * 0.35 + world.t * 1.3) * 0.18 + sin(x * 1.7 + z * 1.3 - world.t * 1.7) * 0.07) * (0.6 + Z * 0.03),
+  city: () => 0,
+  ridges: (x, z) => { const e = Math.exp(-(x * x) / 42), n = abs(sin(x * 1.3 + z * 7.7) * 0.5 + sin(x * 2.9 + z * 3.1 + world.t * 0.7) * 0.35 + sin(x * 5.3 - z * 5.9 - world.t * 0.9) * 0.2); return e * n * 1.9 * smooth(3, 9.5, z - land.z); },
+  canyon: (x, z) => { const Z = z - land.z, m = sin(z * 0.22) * 1.6 * smooth(2, 9, Z), d = abs(x - m); return (smooth(2, 3.1, d) * (1.3 + nz(x, z) * 0.35) + smooth(4.8, 5.8, d) * 1.2) * smooth(1, 7, Z) + 0.04 * nz(x * 3, z * 2); },
+};
+function rise(X, Z) {
+  const z = Z + land.z, a = land.k < 1 ? RISE[land.from](X, z, Z) : 0; let h = lerp(a, RISE[land.to](X, z, Z), land.k); if (land.flat > 0.01) h *= 1 - land.flat * (1 - smooth(4.5, 11, Z)) * (land.to === 'sea' ? 0.4 : 1) * 0.92;
+  for (const r of land.rings) { const d = hypot(X - r.x, Z - r.z) - r.r; if (abs(d) < 1.6) h += cos(d * 2) * r.a * (1 - abs(d) / 1.6); }
+  if (land.lift > 0.01) h += land.lift * Math.exp(-((X - land.mx) ** 2 + (Z - land.mz) ** 2) / 1.6);
+  return h;
+}
+const project = (X, h, Z) => [W / 2 + (X - land.shift) * F / Z, H * HZ + (CAM - h) * F / Z, F / Z];     // x, y and units per world unit
+const block = (ix, iz) => { const h = hash(ix * 7.3 + iz * 13.7); return abs(ix) < 2 || h < 0.35 ? 0 : 0.5 + hash(ix * 3.1 + iz * 5.7) ** 2 * (2 + min(3, abs(ix) * 0.3)); };
+function drawLand() {
+  const base = floor(land.z), frac = land.z - base, city = land.to === 'city' ? land.k : land.from === 'city' ? 1 - land.k : 0, cols = 1 - (land.to === 'ridges' ? land.k : land.from === 'ridges' ? 1 - land.k : 0), dense = cols < 0.5;
+  let prev = null; const step = dense ? 0.5 : 1;
+  for (let zi = FAR; zi >= 2; zi -= step) {
+    let Z = zi + 1 - frac; if (dense) { const f2 = (land.z * 2 % 1) / 2; Z = zi + 0.5 - f2; } if (Z < 1.4) continue; const fade = smooth(FAR + 0.5, 14, Z) * land.dim, half = ceil((W / 2 + 60) * Z / F + abs(land.shift)) + 1, sub = Z < 4 ? 4 : Z < 9 || dense ? 3 : 2, c = mix(LOOK.g, LOOK.f, smooth(5, 20, Z)), row = [], lw = clamp(5 / Z, 0.9, 1.7) * TH;
+    for (let i = -half * sub; i <= half * sub; i++) { const X = i / sub, [x, y] = project(X, rise(X, Z), Z); row.push(x, y); }
+    const yb = project(0, -3, Z)[1]; for (let i = 0; i + 3 < row.length; i += 2) { tri(row[i], row[i + 1] + 0.8, row[i + 2], row[i + 3] + 0.8, row[i + 2], yb, BACK); tri(row[i], row[i + 1] + 0.8, row[i + 2], yb, row[i], yb, BACK); }
+    path(row, lw, c, 0.85 * fade, 8);
+    if (prev && cols > 0.05) for (let X = -prev.half; X <= prev.half; X++) { const i = (X + half) * sub * 2, j = (X + prev.half) * prev.sub * 2; if (i >= 0 && i < row.length) line(prev.row[j], prev.row[j + 1], row[i], row[i + 1], lw, c, 0.5 * fade * cols, 7); }
+    if (city > 0.01) for (let k = half; k >= -half; k--) for (const X of k ? [k, -k] : [0]) { const h = block(X, base + zi) * city; if (h > 0.02 && k <= half) tower(X, Z, h, c, fade, lw); if (!k) break; if (k < 0) break; }
+    prev = { row, half, sub };
+    world.placed = world.placed.filter(o => o.Z >= Z - step && o.Z > Z ? (o.fn(), false) : true);
+  }
+  for (const o of world.placed) o.fn(); world.placed = [];
+}
+function tower(X, Z, h, c, fade, lw) {
+  const w = 0.32, z0 = Z, z1 = Z + 0.6; if (z0 < 1.6) return; const p = (x, y, z) => project(x, y, z), side = X > land.shift ? -w : w;
+  const a = p(X - w, 0, z0), b = p(X + w, 0, z0), d = p(X + w, h, z0), e = p(X - w, h, z0), s0 = p(X + side, 0, z1), s1 = p(X + side, h, z1), q0 = side < 0 ? a : b, q1 = side < 0 ? e : d;
+  fill([q0[0], q0[1], s0[0], s0[1], s1[0], s1[1], q1[0], q1[1]], BACK); path([q0[0], q0[1], s0[0], s0[1], s1[0], s1[1], q1[0], q1[1]], lw, c, 0.45 * fade, 6);
+  fill([a[0], a[1], b[0], b[1], d[0], d[1], e[0], e[1]], BACK); path([a[0], a[1], b[0], b[1], d[0], d[1], e[0], e[1]], lw, c, 0.8 * fade, 8, true);
+  if (h < CAM) { const t0 = p(X + w, h, z1), t1 = p(X - w, h, z1); path([d[0], d[1], t0[0], t0[1], t1[0], t1[1], e[0], e[1]], lw, c, 0.5 * fade, 6); }
+  if (Z < 12) { const id = X * 31 + (Z + land.z | 0) * 17; for (let i = 0; i < 3; i++) for (let j = 0; j < h * 3 - 1; j++) if (hash(id + i * 5.1 + j * 9.7) > 0.6) { const u = p(X - w * 0.6 + i * w * 0.6, 0.25 + j / 3, z0); line(u[0] - 2, u[1], u[0] + 2, u[1], 14 / Z, tint(1), 0.5 * fade, 4); } }
+}
+world.placed = [];
+const stand = (Z, fn) => { land.flatTo = 1; world.placed.push({ Z, fn }); };          // drawn at depth Z, so nearer hills cover it (and the hills make some room)
+
+// ---------------------------------------------------------------- the sky
+let stars = [];
+const STAR_C = mix(LOOK.g, [1, 1, 1], 0.55);
+function drawSky(dt) {
+  for (const s of stars) {
+    const a = s.a * (0.7 + 0.3 * sin(world.t * s.f + s.p)) * land.dim; dot(s.x * W, s.y * H, s.r, STAR_C, a, 3);
+    if (mouse.near > 0.02) { const d = hypot(s.x * W - mouse.x, s.y * H - mouse.y); if (d < 130) line(s.x * W, s.y * H, mouse.x, mouse.y, 0.8, LOOK.g, 0.4 * mouse.near * (1 - d / 130), 4); }
+  }
+  const up = land.sun, x = W * 0.5 - land.shift * 14, y = H * HZ + 175 - up * 215, r = 150, a = land.dim;
+  if (up > 0.01) {
+    if (land.thing === 'sun') { for (let i = 0; i < 26; i++) { const v = -1 + (i + 0.5) / 13, yy = y + v * r, h = sqrt(1 - v * v) * r, gap = v > -0.1 ? 1 : 0.75; line(x - h, yy, x + h, yy, (5.5 - max(0, v) * 4.5) * gap, mix(LOOK.sun, tint(1), clamp(0.5 - v * 0.7)), 0.62 * a, 9); } }
+    else if (land.thing === 'planet') { globe(x, y - 20, r * 0.62, world.t * 0.12, LOOK.sun, 0.7 * a, 0.35); for (const q of [1.45, 1.6, 1.85]) for (const [s, e] of [[0.12, Math.PI - 0.12], [Math.PI + 0.62, TAU - 0.62]]) at(x, y - 20, 1, 1, -0.22, () => path(circle(0, 0, r * 0.62 * q, 40, s, e, r * 0.16 * q), 1.6, tint(1), 0.7 * a, 8)); }
+    else { path(circle(x, y - 10, r * 0.7, 60, 0.9, 5.4), 2.4, LOOK.sun, 0.9 * a, 16); path(circle(x + r * 0.3, y - 10, r * 0.56, 50, 1.2, 5.08), 2, LOOK.sun, 0.9 * a, 12); }
+  }
+}
+function globe(x, y, r, spin, c, a = 1, tilt = 0.35, w = 1.6) {
+  const P = (la, lo) => { const X = cos(la) * sin(lo), Y = sin(la), Z = cos(la) * cos(lo), y2 = Y * cos(tilt) - Z * sin(tilt), z2 = Y * sin(tilt) + Z * cos(tilt); return [x + X * r, y - y2 * r, z2]; };
+  const go = f => { let p = []; for (let i = 0; i <= 30; i++) { const q = f(i / 30); if (q[2] > -0.02) p.push(q[0], q[1]); else { path(p, w, c, a * 0.75, 8); p = []; } } path(p, w, c, a * 0.75, 8); };
+  for (let i = 0; i < 12; i++) go(k => P((k - 0.5) * Math.PI, i / 12 * TAU + spin)); for (let j = -2; j <= 2; j++) go(k => P(j * 0.5, k * TAU + 0.001)); path(circle(x, y, r), w * 1.3, c, a, 12);
+}
+
+// ---------------------------------------------------------------- sparks, bits of line that fly off
+let bits = [];
+const spark = (x, y, v, c, life = 0.8, len = 12, g = 0) => { const a = rand(0, TAU), q = rand(0.3, 1) * v; bits.push({ x, y, vx: cos(a) * q, vy: sin(a) * q, a: rand(0, TAU), va: rand(-6, 6), len, c, t: 0, life: life * rand(0.6, 1.3), g }); };
+const burst = (x, y, n, v, c, life, len, g) => { for (let i = 0; i < n; i++) spark(x, y, v, c, life, len, g); };
+function shatter(p, c, v = 60, life = 1.6, g = 60) { for (let i = 0; i + 3 < p.length; i += 2) { if (bits.length > 700) return; const x = (p[i] + p[i + 2]) / 2, y = (p[i + 1] + p[i + 3]) / 2; bits.push({ x, y, vx: rand(-v, v), vy: rand(-v, v * 0.5), a: atan2(p[i + 3] - p[i + 1], p[i + 2] - p[i]), va: rand(-3, 3), len: hypot(p[i + 2] - p[i], p[i + 3] - p[i + 1]), c, t: 0, life: life * rand(0.6, 1.2), g }); } }
+function drawBits(dt) { bits = bits.filter(b => (b.t += dt) < b.life); for (const b of bits) { b.vy += b.g * dt; b.x += b.vx * dt; b.y += b.vy * dt; b.a += b.va * dt; const k = 1 - b.t / b.life, l = b.len / 2, dx = cos(b.a) * l, dy = sin(b.a) * l; line(b.x - dx, b.y - dy, b.x + dx, b.y + dy, 2 * TH, b.c, k, 8); } }
+const draw = (kind, p, x, y, s, dir, c, a = 1, rot = 0, ...more) => { const f = FIG[kind](p, ...more); at(x, y, s * dir, s, rot, () => sketch(f, clamp(s / 75, 1.4, 2.6) * TH, c, a, 11)); return f; };
+const skyY = () => H * rand(0.16, 0.34);
+
+// ---------------------------------------------------------------- events
+function* title() {                // a laser writes a message
+  const s = msg(), rows = wrap(s, 16), size = min(...rows.map(r => fit(r, 120, W * 0.74)), 330 / rows.length), c = tint(randi(0, 4)), P = rows.flatMap((r, i) => lettering(r, W / 2, H * 0.13 + i * size * 1.45, size)), Ls = P.map(length), all = Ls.reduce((a, b) => a + b, 0), T = clamp(all / 900, 1.8, 5);
+  land.dimTo = 0.55; let sparkT = 0;
+  yield* over(T, (k, t, dt) => { let l = all * k; for (let i = 0; i < P.length && l > 0; i++) { const q = min(1, l / Ls[i]); path(q < 1 ? trim(P[i], 0, q) : P[i], 3.2 * TH, c, 1, 18); if (q < 1 || l === Ls[i]) { const [x, y] = along(P[i], q); dot(x, y, 4, WHITE, 1, 40); line(W / 2, H * HZ, x, y, 1, c, 0.22, 10); if ((sparkT += dt) > 0.03) { sparkT = 0; spark(x, y, 90, c, 0.5, 6, 120); } } l -= Ls[i]; } });
+  yield* over(5, (k, t) => P.forEach((p, i) => path(p, 3.2 * TH, c, 0.85 + 0.15 * sin(t * 3 + i * 0.3), 18)));
+  if (chance(0.5)) for (const p of P) shatter(p.length > 6 ? p : trim(p, 0, 1), c, 70, 1.8, 90); else yield* over(1.2, k => P.forEach(p => path(trim(p, k / 2, 1 - k / 2), 3.2 * TH, c, 1, 18)));
+  land.dimTo = 1; yield* wait(1.2);
+}
+function* crawl() {                // text that flies away over the horizon
+  const rows = [...wrap(msg(), 18), '', ...pick([['A LONG TIME AGO', 'SOMEBODY LEFT THE', 'COMPUTER ON.', '', 'IT WENT FINE.'], ['PREVIOUSLY, ON', 'YOUR DESKTOP:', '', 'MOSTLY WINDOWS.'], ['MEANWHILE,', 'NOT FAR AWAY,', 'NOTHING HAPPENED', 'VERY SLOWLY.']])], c = tint(1); land.sunTo = 0; land.dimTo = 0.5;
+  const T = 15 + rows.length; const P = rows.map((r, i) => lettering(r, 0, 0, 1).map(p => [p, i]));
+  yield* over(T, (k, t) => world.front.push(() => { for (const row of P) for (const [p, i] of row) { const o = []; for (let j = 0; j < p.length; j += 2) { const v = 1.2 + t * 0.95 - i * 1.6 - p[j + 1]; if (v < 0) { o.length = 0; break; } const Z = 1 + v * 0.42; o.push(W / 2 + p[j] * 118 / Z * 1.05, H * 0.1 + 0.4 * H + 330 / Z * 1.25 - 40 * v / (v + 6) - 30); } if (o.length > 2) { const v = 1.2 + t * 0.95 - i * 1.6; path(o, clamp(5 / (1 + v * 0.42), 1, 4) * TH, c, smooth(24, 12, v) * smooth(0, 1.2, v), 10); } } }));
+}
+function* asteroids() {            // a small ship tidies up
+  const c = tint(0), rc = tint(3), y0 = H * 0.05, y1 = H * 0.5; let ship = { x: W / 2, y: H * 0.28, vx: 0, vy: 0, a: 0, cool: 1 }, shots = [], score = 0, t = 0, out = 0; const rock = (x, y, r) => { const n = 9, a = rand(0, TAU), v = rand(25, 60) * 40 / (r + 15); return { x, y, r, vx: cos(a) * v, vy: sin(a) * v * 0.6, a: 0, va: rand(-1, 1), p: Array.from({ length: n * 2 }, (_, i) => { const q = floor(i / 2) / n * TAU, R = 0.75 + hash(i / 2 | 0) * 0 + rand(0, 0.35); return i % 2 ? sin(q) * R : cos(q) * R; }) }; };
+  let rocks = Array.from({ length: 5 }, (_, i) => rock(i % 2 ? rand(40, W * 0.25) : rand(W * 0.75, W - 40), rand(y0, y1), rand(38, 60)));
+  while (t < 34 && out < 3) {
+    const dt = yield; t += dt; const A = smooth(0, 1, t) * (out ? 1 - smooth(1.8, 3, out) : 1);
+    for (const r of rocks) { r.x = (r.x + r.vx * dt + W + 80) % (W + 160) - (r.x < -80 ? 0 : 0); if (r.x > W + 80) r.x = -80; if (r.x < -80) r.x = W + 80; r.y += r.vy * dt; if (r.y < y0 || r.y > y1) r.vy = abs(r.vy) * (r.y < y0 ? 1 : -1); r.a += r.va * dt; at(r.x, r.y, r.r, r.r, r.a, () => path(r.p, 2 * TH, rc, A, 10, true)); }
+    if (rocks.length) { const g = rocks.reduce((a, b) => hypot(a.x - ship.x, a.y - ship.y) < hypot(b.x - ship.x, b.y - ship.y) ? a : b), d = hypot(g.x - ship.x, g.y - ship.y), want = atan2(g.y + g.vy * d / 420 - ship.y, g.x + g.vx * d / 420 - ship.x), da = ((want - ship.a + Math.PI * 3) % TAU) - Math.PI; ship.a += clamp(da, -3 * dt, 3 * dt); ship.cool -= dt;
+      if (d < g.r + 70) { ship.vx -= cos(want) * 160 * dt; ship.vy -= sin(want) * 160 * dt; } else if (d > 260) { ship.vx += cos(ship.a) * 60 * dt; ship.vy += sin(ship.a) * 60 * dt; ship.fire = 1; }
+      if (abs(da) < 0.12 && ship.cool < 0) { ship.cool = 0.42; shots.push({ x: ship.x + cos(ship.a) * 18, y: ship.y + sin(ship.a) * 18, vx: cos(ship.a) * 420, vy: sin(ship.a) * 420, t: 0 }); } } else { out += dt; ship.vx += cos(ship.a) * 300 * dt; ship.a *= 1 - dt * 2; ship.fire = 1; }
+    ship.vx *= 1 - 0.5 * dt; ship.vy *= 1 - 0.6 * dt; ship.vy += ((H * 0.28 - ship.y) * 0.3) * dt; ship.x += ship.vx * dt; ship.y += ship.vy * dt; if (!out) ship.x = (ship.x + W) % W;
+    for (const s of shots) { s.t += dt; s.x += s.vx * dt; s.y += s.vy * dt; line(s.x, s.y, s.x - s.vx * 0.03, s.y - s.vy * 0.03, 2.5, WHITE, 1, 16); for (const r of rocks) if (!r.hit && hypot(r.x - s.x, r.y - s.y) < r.r) { r.hit = 1; s.t = 9; score += r.r > 30 ? 20 : 100; burst(r.x, r.y, 10, 120, rc, 0.8, 14); } }
+    shots = shots.filter(s => s.t < 1.3); rocks = rocks.flatMap(r => !r.hit ? [r] : r.r > 28 ? [rock(r.x, r.y, r.r * 0.55), rock(r.x, r.y, r.r * 0.55)] : []);
+    at(ship.x, ship.y, 17, 17, ship.a, () => { path([1.2, 0, -0.9, 0.75, -0.5, 0, -0.9, -0.75], 2.2 * TH, c, A, 14, true); if (ship.fire && chance(0.7)) path([-0.6, 0.35, -1.7, 0, -0.6, -0.35], 1.8, tint(4), A, 12); }); ship.fire = 0;
+    text(String(score).padStart(5, '0'), W * 0.06, H * 0.06, 26, 1.8, c, 0.9 * A, 0);
+  }
+}
+function* lander() {               // one small step, one small parcel
+  const c = tint(0), Z = 5.5, X = rand(-0.9, 0.9); let y = -60, v = 120, t = 0, x0 = rand(-260, 260), phase = 0, tl = 0; land.speedTo = 0; const parcel = pick(['PIZZA', 'A LETTER', 'YOUR PARCEL', 'FLOWERS', 'SPARE LINES']); let gone = 0;
+  const craft = (x, y, s, burn, a) => at(x, y, s, s, sin(t * 1.7) * 0.05 * (phase ? 0 : 1), () => { path(soften([-0.35, -0.75, -0.2, -1.05, 0.2, -1.05, 0.35, -0.75, 0.35, -0.55, -0.35, -0.55], 1, true), 2.2 * TH, c, a, 12); path([-0.5, -0.55, 0.5, -0.55, 0.42, -0.3, -0.42, -0.3], 2.2 * TH, c, a, 12, true); path([-0.42, -0.35, -0.7, 0, -0.8, 0, -0.6, 0], 2 * TH, c, a, 10); path([0.42, -0.35, 0.7, 0, 0.8, 0, 0.6, 0], 2 * TH, c, a, 10); path(circle(0, -0.8, 0.11), 1.6, tint(1), a, 8); if (burn) path([-0.14, -0.28, rand(-0.08, 0.08), rand(0.05, 0.45) * burn + 0.05, 0.14, -0.28], 2, tint(4), a, 16); });
+  while (tl < 13) {
+    const dt = yield; t += dt; const [gx, gy] = project(X, rise(X, Z), Z), g = gy; let burn = 0;
+    if (!phase) { const h = g - y, want = clamp(h * 0.5, 9, 150); burn = v > want ? 1 : chance(0.3) ? 0.4 : 0; v += (v > want ? -90 : 26) * dt; y += v * dt; x0 *= 1 - 0.5 * dt; if (y >= g) { y = g; phase = 1; land.rings.push({ x: X, z: Z, r: 0, a: 0.3 }); } text('ALT ' + String(max(0, round(h))).padStart(4, '0'), W * 0.72, H * 0.1, 24, 1.8, c, 0.9, 0); text('FUEL ' + max(3, round(64 - t * 5)), W * 0.72, H * 0.145, 24, 1.8, c, 0.9, 0); }
+    else tl += dt;
+    const yy = phase && tl > 9.5 ? y - 60 * (tl - 9.5) ** 2 * 2.2 : y; if (phase) y = g; if (tl > 9.5) burn = 1.6;
+    const px = gx + 105, hop = k => { const u = clamp(k); return u; };
+    stand(Z, () => { craft(gx + x0, yy, 88, burn, 1); if (tl > 1.2 && tl < 9.3) { const w = tl < 3.2 ? hop((tl - 1.2) / 2) : tl > 7.6 ? 1 - hop((tl - 7.6) / 1.5) : 1; draw('person', tl * 1.2, gx + 60 + w * 75, gy - abs(sin(tl * 4)) * (w > 0 && w < 1 ? 16 : 0), 62, tl > 7.6 ? -1 : 1, tint(1), 1, 0, w > 0 && w < 1 ? 'walk' : tl < 5 ? 'hold' : 'wave'); } if (tl > 3.4) { path([px + 62, gy, px + 62, gy - 30, px + 96, gy - 30, px + 96, gy], 2, tint(2), 1, 10, true); line(px + 79, gy - 30, px + 79, gy, 1.5, tint(2)); if (tl < 7.6) text(parcel, px + 79, gy - 66, 20, 1.6, tint(2), smooth(3.4, 4, tl)); } });
+  }
+  burst(...project(X, rise(X, Z), Z).slice(0, 2).map((v, i) => v + (i ? -20 : 180)), 16, 90, tint(2), 1.2, 10, 80); land.speedTo = 1; yield* wait(1);
+}
+const resample = (p, n) => { const L = length(p), o = []; for (let i = 0; i < n; i++) { const [x, y] = along(p, i / (n - 1)); o.push(x, y); } return o; };
+const SHAPES = {
+  square: () => [-0.5, -0.5, 0.5, -0.5, 0.5, 0.5, -0.5, 0.5, -0.5, -0.5], boat: () => [-0.7, 0.05, -0.05, 0.05, -0.05, -0.65, 0.42, 0.0, 0.7, 0.05, 0.42, 0.4, -0.42, 0.4, -0.7, 0.05], plane: () => [0.75, -0.1, -0.7, -0.45, -0.32, 0.0, -0.28, 0.42, -0.08, 0.12, 0.75, -0.1, -0.32, 0, 0.75, -0.1],
+  crane: () => [-0.75, -0.2, -0.3, 0.15, -0.1, -0.55, 0.1, 0.1, 0.5, -0.35, 0.72, -0.18, 0.5, -0.22, 0.18, 0.3, -0.15, 0.3, -0.75, -0.2], heart: () => { const o = []; for (let i = 0; i <= 40; i++) { const a = i / 40 * TAU; o.push(sin(a) ** 3 * 0.6, -(13 * cos(a) - 5 * cos(2 * a) - 2 * cos(3 * a) - cos(4 * a)) / 28); } return o; },
+  star: () => { const o = []; for (let i = 0; i <= 10; i++) { const a = i / 10 * TAU - Math.PI / 2, r = i % 2 ? 0.28 : 0.68; o.push(cos(a) * r, sin(a) * r); } return o; }, house: () => [-0.45, 0.5, -0.45, -0.1, 0, -0.55, 0.22, -0.33, 0.22, -0.5, 0.34, -0.5, 0.34, -0.21, 0.45, -0.1, 0.45, 0.5, 0.12, 0.5, 0.12, 0.15, -0.12, 0.15, -0.12, 0.5, -0.45, 0.5],
+  fish: () => fish(0)[0].map(v => v * 1.2), whale: () => whale(0)[0].map((v, i) => v * 0.8 + (i % 2 ? 0.1 : 0)), rabbit: () => { const r = rabbit(0)[0]; return r.map((v, i) => i % 2 ? v * 1.3 + 0.35 : v * 1.3); }, cup: () => [-0.4, -0.4, 0.35, -0.4, 0.35, -0.25, 0.62, -0.25, 0.62, 0.12, 0.34, 0.12, 0.28, 0.4, -0.32, 0.4, -0.4, -0.4], bulb: () => [...circle(0, -0.15, 0.4, 26, 2.1, 7.32), 0.18, 0.5, -0.18, 0.5, -0.2, 0.2],
+  cat: () => [-0.32, 0.5, -0.38, 0.05, -0.14, -0.18, -0.24, -0.34, -0.22, -0.72, -0.08, -0.55, 0.1, -0.55, 0.24, -0.72, 0.26, -0.34, 0.16, -0.18, 0.26, 0.1, 0.28, 0.42, 0.58, 0.42, 0.64, 0.1, 0.74, 0.12, 0.7, 0.5, -0.32, 0.5],
+};
+function* origami() {              // one line folds itself into one thing after another
+  const N = 120, names = ['square', ...shuffle(Object.keys(SHAPES).filter(n => n !== 'square')).slice(0, 6)], x = W * rand(0.35, 0.65), y = H * 0.29, s = 210; let cur = resample(SHAPES.square(), N), c = randi(0, 4), n = 0; land.sunTo = 0.25; land.dimTo = 0.7;
+  yield* over(1.4, k => at(x, y, s, s, 0, () => path(trim(cur, 0, k), 3 * TH, tint(c), 1, 18)));
+  for (const nm of names.slice(1)) {
+    const to = resample(SHAPES[nm](), N), from = cur, c0 = tint(c), c1 = tint(++c);
+    yield* over(1.5, k => { const p = from.map((v, i) => { const u = smooth(0, 1, clamp(k * 1.6 - (i / (2 * N)) * 0.6)); return lerp(v, to[i], u) + sin(k * Math.PI) * 0.05 * sin(i * 0.4 + k * 7); }); at(x, y, s, s, sin(k * Math.PI) * 0.35, () => path(p, 3 * TH, mix(c0, c1, k), 1, 18)); });
+    const fly = nm === 'plane' || nm === 'crane'; yield* over(2.1, (k, t) => at(x + (fly ? sin(t * 2) * 26 : 0), y + sin(t * 2.4) * 9, s * (nm === 'heart' ? 1 + max(0, sin(t * 7)) * 0.08 : 1), s, fly ? cos(t * 2) * 0.12 : 0, () => path(to, 3 * TH, c1, 1, 18))); cur = to;
+  }
+  yield* over(1.6, k => at(x + k * k * W * 0.7, y - k * k * 260, s * (1 - k * 0.7), s * (1 - k * 0.7), -k * 0.6, () => path(cur, 3 * TH, tint(c), 1 - k, 18)));
+}
+const G = (1 + sqrt(5)) / 2, SOLID = {};
+for (const [n, v, e] of [['tetra', [[1, 1, 1], [1, -1, -1], [-1, 1, -1], [-1, -1, 1]], 2.83], ['cube', [-1, 1].flatMap(a => [-1, 1].flatMap(b => [-1, 1].map(c => [a, b, c]))), 2], ['octa', [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]], 1.42], ['icosa', [-1, 1].flatMap(a => [-G, G].flatMap(b => [[0, a, b], [a, b, 0], [b, 0, a]])), 2], ['dodeca', [...[-1, 1].flatMap(a => [-1, 1].flatMap(b => [-1, 1].map(c => [a, b, c]))), ...[-1, 1].flatMap(a => [-1, 1].flatMap(b => [[0, a / G, b * G], [a / G, b * G, 0], [b * G, 0, a / G]]))], 1.24]]) { const m = hypot(...v[0]), E = []; v.forEach((p, i) => v.forEach((q, j) => { if (i < j && abs(hypot(p[0] - q[0], p[1] - q[1], p[2] - q[2]) - e) < 0.05) E.push([i, j]); })); SOLID[n] = { v: v.map(p => p.map(x => x / m)), E }; }
+function solid(n, x, y, r, ax, ay, c, a = 1, w = 2.2) { const P = SOLID[n].v.map(([X, Y, Z]) => { const x1 = X * cos(ay) + Z * sin(ay), z1 = -X * sin(ay) + Z * cos(ay), y1 = Y * cos(ax) - z1 * sin(ax), z2 = Y * sin(ax) + z1 * cos(ax), q = 3.2 / (3.2 + z2); return [x + x1 * r * q, y + y1 * r * q, z2]; }); for (const [i, j] of SOLID[n].E) line(P[i][0], P[i][1], P[j][0], P[j][1], w * TH, c, a * lerp(1, 0.4, clamp((P[i][2] + P[j][2]) / 4 + 0.5)), 13); return P; }
+function* solids() {               // a family of solids goes for a bounce
+  const names = shuffle(Object.keys(SOLID)), Z = 5, list = names.map((n, i) => ({ n, X: -8 - i * 1.7, ph: rand(0, 1), c: tint(i), r: [0.62, 0.55, 0.5, 0.42, 0.36][i] })); 
+  yield* over(19, (k, t, dt) => { for (const o of list) { o.X += dt * 1.05; const b = (t * 0.9 + o.ph) % 1, h = 4 * b * (1 - b) * 1.25, sq = b < 0.06 || b > 0.94 ? 0.85 : 1; if (b < dt) if (abs(o.X) < 4) land.rings.push({ x: o.X, z: Z, r: 0, a: 0.16 }); const [x, y, s] = project(o.X, rise(o.X, Z) + h + o.r, Z); stand(Z, () => at(x, y, 1, sq, 0, () => solid(o.n, 0, 0, o.r * s, t * 1.3 + o.ph * 9, t * 1.9, o.c))); } });
+}
+function* gallop() {               // somebody runs by
+  const kind = pick(['horse', 'deer', 'fox', 'lion', 'giraffe', 'dog', 'elephant', 'bull']), n = pick([1, 1, 2, 4]), dir = pick([-1, 1]), Z = 4.6, run = kind === 'elephant' ? 0.4 : 1, sp = kind === 'elephant' ? 0.95 : kind === 'giraffe' ? 1.4 : 1.9, size = { elephant: 1.7, giraffe: 1.35, horse: 1.45, bull: 1.35, lion: 1.4, deer: 1.4 }[kind] || 1.15, half = (W / 2) * Z / F + 1.6;
+  const c0 = randi(0, 4); yield* over((half * 2 + n * 1.9) / sp, (k, t) => { for (let i = 0; i < n; i++) { const z = Z + (i % 2) * 0.8, X = -half - i * 1.9 + t * sp + sin(t * 0.7 + i) * 0.15; if (X < -half - 0.6) continue; const sc = size * (n > 1 && i === n - 1 ? 0.62 : 1), [x, y, s] = project(X * dir, rise(X * dir, z), z), p = t * (run === 1 ? 1.7 : 1.1) / sqrt(sc / 1.3) + i * 0.3; stand(z, () => draw(kind, p % 1, x, y, s * sc, dir, tint(c0 + i), 1, 0, run)); } });
+}
+function* breach() {               // a whale under the grid
+  const Z = 6.5, dir = pick([-1, 1]), X0 = -2.6, c = tint(3); land.sunTo = 1; land.to !== 'sea' && LAND === 'auto' && shiftLand('sea'); yield* wait(2.5); for (let i = 0; i < 2; i++) { land.rings.push({ x: X0 * dir, z: Z, r: 0, a: 0.25 }); yield* wait(0.9); }
+  for (let j = 0; j < 2; j++) { let up = false; yield* over(4.6, k => { const X = (X0 + k * 5.2) * dir, h = -1.3 + sin(k * Math.PI) * 3.1, rot = (-0.95 + k * 1.9), [x, y, s] = project(X, h, Z); stand(Z, () => { draw('whale', k * 2.3 % 1, x, y, s * 1.15, dir, c, 1, rot * dir); }); if (!up && k > 0.17) { up = true; land.rings.push({ x: X, z: Z, r: 0, a: 0.6 }); const g = project(X, 0, Z); for (let i = 0; i < 26; i++) bits.push({ x: g[0] + rand(-50, 50), y: g[1], vx: rand(-80, 80), vy: rand(-330, -90), a: 0, va: 4, len: 8, c, t: 0, life: 1.8, g: 330 }); } }); land.rings.push({ x: 2.4 * dir, z: Z, r: 0, a: 0.75 }); const g = project(2.4 * dir, 0, Z); for (let i = 0; i < 40; i++) bits.push({ x: g[0] + rand(-90, 90), y: g[1], vx: rand(-130, 130), vy: rand(-420, -90), a: 0, va: 4, len: 9, c, t: 0, life: 2, g: 360 }); yield* wait(1.6); if (chance(0.5)) break; }
+  text('', 0, 0, 1, 1, c); yield* wait(1.5);
+}
+function* spirograph() {           // round and round
+  const [R0, r0, d] = pick([[96, 60, 0.9], [105, 30, 1.3], [84, 45, 1.0], [90, 63, 0.75], [100, 28, 1.7], [96, 52, 1.1]]), gcd = (a, b) => b ? gcd(b, a % b) : a, turns = r0 / gcd(R0, r0), x = W / 2, y = H * 0.27, s = 215 / (R0 - r0 + d * r0), p = [], n = min(1400, turns * 90); for (let i = 0; i <= n; i++) { const a = i / n * turns * TAU, q = (R0 - r0) / r0 * a; p.push(((R0 - r0) * cos(a) + d * r0 * cos(q)) * s, ((R0 - r0) * sin(a) - d * r0 * sin(q)) * s); }
+  land.sunTo = 0; land.dimTo = 0.6; const c0 = tint(0), c1 = tint(2), T = 9, show = (m, spin, a) => at(x, y, 1, 1, spin, () => { for (let i = 0; i < m; i++) line(p[i * 2], p[i * 2 + 1], p[i * 2 + 2], p[i * 2 + 3], 1.8 * TH, mix(c0, c1, 0.5 + 0.5 * sin(i / n * TAU * 2)), a, 9); });
+  yield* over(T, k => { const m = floor(smooth(0, 1, k) * n); show(m, 0, 1); const a = m / n * turns * TAU, q = [x + cos(a) * (R0 - r0) * s, y + sin(a) * (R0 - r0) * s], A = 0.35 * (1 - smooth(0.92, 1, k)); path(circle(x, y, R0 * s), 1.4, WHITE, A, 6); path(circle(q[0], q[1], r0 * s), 1.4, WHITE, A, 6); dot(x + p[m * 2], y + p[m * 2 + 1], 4, WHITE, 1, 30); line(q[0], q[1], x + p[m * 2], y + p[m * 2 + 1], 1.4, WHITE, A, 6); });
+  yield* over(7, (k, t) => show(n, t * 0.25 + max(0, t - 5) ** 2 * 0.6, 1 - smooth(5.6, 7, t)));
+}
+function* tunnel() {               // down a tunnel, out the other side
+  const T = 15, sides = pick([4, 5, 6, 8, 40]), N = 26, c0 = randi(0, 4); land.sunTo = 0;
+  yield* over(T, (k, t) => world.front.push(() => { const a = inout(t, T, 1.4, 1.6); land.dimTo = 1 - a; const P = []; for (let i = N; i >= 0; i--) { const z = 0.5 + i - (t * 5) % 1, id = i + floor(t * 5), bx = sin((id) * 0.16) * 3 - sin(t * 5 * 0.16) * 3, by = cos(id * 0.11) * 2 - cos(t * 5 * 0.11) * 2, r = 620 / z, p = circle(W / 2 + bx * 260 / (z + 3) * min(1, z / 4), H * 0.45 + by * 200 / (z + 3) * min(1, z / 4), r, sides, id * 0.09, id * 0.09 + TAU); const q = smooth(N, 9, z) * a * smooth(0.4, 1.1, z); path(p, clamp(5 / z, 1, 3) * TH, tint(c0 + floor(id / 4)), q, 10); if (P.length && sides < 20) { const o = P[P.length - 1]; for (let s = 0; s < sides; s++) line(o[s * 2], o[s * 2 + 1], p[s * 2], p[s * 2 + 1], 1.2 * TH, LOOK.g, q * 0.5, 7); } P.push(p); } }));
+  land.dimTo = 1; burst(W / 2, H * 0.45, 30, 500, WHITE, 1, 30);
+}
+function* saucer() {               // it only wanted to look at the cow
+  const Z = 5, X = rand(-1.4, 1.4), c = tint(0), m = tint(1); let t = 0, mode = pick(['take', 'return', 'cowdrives']); const [gx] = project(X, 0, Z); land.speedTo = 0.15; let x = -120, y = H * 0.2;
+  yield* over(20, (k, t) => { const gy = project(X, rise(X, Z), Z)[1], inn = smooth(0, 3, t), out = smooth(15.5, 18.5, t); x = lerp(-140, gx, inn) + out * out * W; y = H * (0.24 + 0.02 * sin(t * 2)) - out * 200 + sin(inn * Math.PI) * 60; const beam = inout(t - 4, 8.5, 0.5) * (t > 4 ? 1 : 0), lift = smooth(5.5, 9, t) - (mode === 'return' ? smooth(9.6, 12.2, t) : 0);
+    stand(Z, () => { if (beam > 0.01) for (let i = 0; i <= 6; i++) { const u = i / 6 - 0.5; line(x + u * 60, y + 16, gx + u * 230, gy, 1.4, c, 0.5 * beam * (0.6 + 0.4 * sin(t * 9 + i)), 14); } if (beam > 0.01) for (let j = 0; j < 4; j++) { const u = (t * 0.7 + j / 4) % 1; path(circle(lerp(gx, x, u), lerp(gy, y + 16, u), lerp(115, 30, u), 24, 0, TAU, lerp(18, 5, u)), 1.4, c, 0.6 * beam, 8); }
+      const cy = lerp(gy, y + 30, lift), s = 150 * (1 - 0.7 * smooth(0.7, 1, lift)); if (lift < 0.97 || mode === 'return') draw('bull', t * 0.5 % 1, gx - s * 0.45, cy, s, 1, m, 1, sin(t * 3) * 0.2 * lift, 0, lift > 0.02 ? 0.4 : 1); if (t > 5 && t < 6.3) text('MOO?', gx + 90, gy - 170, 26, 2, m); if (mode === 'return' && t > 12.6 && t < 15) text('MOO.', gx + 90, gy - 170, 26, 2, m); });
+    at(x, y, 190, 190, (1 - inn) * 0.3 - out * 0.3, () => { const u = ufo(0); sketch(u, 2.4 * TH, c, 1, 14); u.lamps.forEach(([a, b], i) => dot(a, b, 4, tint(i), 0.4 + 0.6 * (floor(t * 6 + i) % 3 === 0), 16)); if (mode === 'cowdrives' && t > 9.8) at(0.02, -0.1, 0.17, 0.17, 0, () => { path(circle(0, -0.2, 0.55, 14), 1.8, m); path([-0.4, -0.6, -0.8, -1, -0.65, -0.35], 1.6, m); path([0.4, -0.6, 0.8, -1, 0.65, -0.35], 1.6, m); }); }); if (mode === 'cowdrives' && t > 10.5 && t < 14.5) text('MOO!', x + 120, y - 70, 30, 2.2, m);
+  }); land.speedTo = 1;
+}
+function* flock() {                // birds, and the one at the back
+  const n = randi(9, 17), dir = pick([-1, 1]), c = tint(randi(0, 4)), y0 = skyY(), late = n - 1; yield* over(17, (k, t) => { for (let i = 0; i < n; i++) { const r = ceil(i / 2), s = i % 2 ? 1 : -1, lag = i === late ? 330 - 250 * smooth(4, 12, t) : 0, x = -80 + t * (W + 900) / 16 - r * 62 - lag, y = y0 + r * s * 27 * (1 + 0.15 * sin(t + i)) + sin(t * 1.3 + i) * 7 + t * 4; draw('bird', (t * (i === late && lag > 90 ? 2.8 : 1.4) + i * 0.13) % 1, dir > 0 ? x : W - x, y, i === late ? 42 : 56, dir, c, 1, -0.05 * dir, smooth(0.4, 1, sin(t * 0.8 + i))); if (i === late && lag > 120 && t > 3 && t < 7) text('WAIT!', dir > 0 ? x : W - x, y - 60, 20, 1.7, c); } });
+}
+function* balloon() {              // up, up
+  const Z = 6, dir = pick([-1, 1]), c = tint(2), c2 = tint(1), T = 24; const s0 = msg(); yield* over(T, (k, t) => { const x = W * 0.5 + dir * (t / T - 0.5) * W * 1.25, y = H * 0.55 - sin(k * Math.PI) * H * 0.27 + sin(t) * 8, r = 95; const spin = t * 0.5; at(x, y, 1, 1, sin(t * 0.8) * 0.04, () => { for (let i = 0; i < 9; i++) { const a = i / 9 * TAU + spin, q = sin(a), z = cos(a); if (z > -0.15) path(soften([0, -r * 1.05, q * r * 0.75, -r * 0.95, q * r, -r * 0.3, q * r * 0.72, r * 0.35, q * r * 0.2, r * 0.85], 2), 1.8 * TH, i % 2 ? c : c2, 0.9, 10); } path(circle(0, -10, r, 40, Math.PI * 0.92, Math.PI * 2.08, r * 1.07), 2.2 * TH, c, 1, 12); path([-15, r * 0.85, -13, r * 1.12, -13, r * 1.32, 13, r * 1.32, 13, r * 1.12, 15, r * 0.85], 1.8, c2); line(-13, r * 1.12, 13, r * 1.12, 1.8, c2); if (sin(t * 2.2) > 0.55) path([-4, r * 0.98, rand(-3, 3), r * 0.7, 4, r * 0.98], 1.8, tint(4), 1, 20); draw('person', t % 1, 0, r * 1.33, 40, dir, WHITE, 1, 0, k > 0.3 && k < 0.6 ? 'wave' : 'stand'); });
+    const L = min(520, wide(s0) * 30 + 50), bx = x - dir * (r + 70); if (s0.length < 26) { const P = (u, v) => [bx - dir * u, y + v + sin(u * 0.02 - t * 3) * 9 * min(1, u / 60)]; const top = [], bot = []; for (let u = 0; u <= L; u += 16) { top.push(...P(u, -26)); bot.push(...P(u, 26)); } path(top, 1.6, c2, 0.8); path(bot, 1.6, c2, 0.8); line(top[0], top[1], bot[0], bot[1], 1.6, c2, 0.8); line(top[0], top[1] + 26, x - dir * 13, y + r * 1.15, 1, c2, 0.5, 5); for (const p of lettering(s0, 0, -14, 28)) path(p.map((v, i) => i % 2 ? P(L / 2 + (dir > 0 ? -1 : 1) * p[i - 1], v)[1] : bx - dir * (L / 2) + v), 2, WHITE, 1, 10); } });
+}
+function* launch() {               // three, two, one
+  const Z = 6, X = rand(-1.6, 1.6), c = tint(3); land.speedTo = 0; let t = 0; yield* wait(1.5); const [x, y] = project(X, rise(X, Z), Z), s = 200; const rk = (yy, a = 1, sh = 0) => stand(Z, () => { at(x + rand(-sh, sh), yy - s * 0.34, s, s, 0, () => sketch(rocket(), 2.3 * TH, c, a, 13)); });
+  yield* over(1.5, k => { stand(Z, () => { at(x, y - s * 0.34, s, s, 0, () => { for (const p of rocket()) path(trim(p.closed ? [...p, p[0], p[1]] : p, 0, k), 2.3 * TH, c, 1, 13); }); }); });
+  for (const n of ['3', '2', '1']) yield* over(1, k => { rk(y); text(n, W / 2, H * 0.14 - k * 10, 130, 4 * TH, tint(1), 1 - k * k, 0.5, 24); });
+  if (chance(0.3)) { yield* over(3.4, (k, t) => { rk(y, 1, t < 1 ? 2 : 0); if (t > 1) text(t < 2.2 ? 'HMM.' : 'KICK IT', W / 2, H * 0.17, 60, 3, tint(1)); if (t > 1.4) draw('person', t % 1, x - 70 - (1 - smooth(1.4, 2.4, t)) * 120, y, 64, 1, WHITE, 1, 0, t < 2.4 ? 'run' : 'point'); }); }
+  land.rings.push({ x: X, z: Z, r: 0, a: 0.5 });
+  yield* over(5, (k, t, dt) => { const yy = y - 26 * t ** 3; rk(yy, 1, 2); for (let i = 0; i < 4; i++) bits.push({ x: x + rand(-10, 10), y: yy, vx: rand(-60, 60) * (t < 1.4 ? 3 : 1), vy: rand(60, 220), a: rand(1, 2), va: 0, len: rand(8, 24), c: tint(pick([1, 4])), t: 0, life: 0.8, g: 0 }); land.shift = rand(-0.02, 0.02) * (1 - k); }); land.shift = 0; land.speedTo = 1;
+}
+function tankAt(X, Z, dir, c, aim, flower) { const [x, y, s] = project(X, rise(X, Z), Z); stand(Z, () => at(x, y, s * 0.5 * dir, s * 0.5, 0, () => { path([-1, -0.28, -0.8, 0, 0.8, 0, 1, -0.28, 0.75, -0.5, -0.75, -0.5], 2.2 * TH, c, 1, 12, true); for (let i = -2; i <= 2; i++) path(circle(i * 0.32, -0.15, 0.1, 10), 1.6, c, 0.8, 6); path([-0.5, -0.5, -0.35, -0.85, 0.3, -0.85, 0.5, -0.5], 2.2 * TH, c, 1, 12); line(0.35, -0.7, 0.35 + cos(aim) * 0.95, -0.7 - sin(aim) * 0.95, 4, c, 1, 12); if (flower > 0) { const a = 0.35 + cos(aim) * 0.95, b = -0.7 - sin(aim) * 0.95, u = 0.3 * flower; line(a, b, a + cos(aim) * u, b - sin(aim) * u, 1.8, tint(0)); for (let i = 0; i < 6; i++) path(circle(a + cos(aim) * u + cos(i * 1.05) * 0.11 * flower, b - sin(aim) * u + sin(i * 1.05) * 0.11 * flower, 0.07 * flower, 8), 1.6, tint(2)); } })); return [x + dir * s * 0.5 * (0.35 + cos(aim) * 0.95), y - s * 0.5 * (0.7 + sin(aim) * 0.95)]; }
+function* tanks() {                // a battle nobody wants to win
+  const Z = 5.4, a = tint(0), b = tint(4); land.speedTo = 0; let muz = [[0, 0], [0, 0]]; const base = (d, f0 = 0, f1 = 0) => { muz = [tankAt(-2.7 - d, Z, 1, a, 0.5, f0), tankAt(2.7 + d, Z, -1, b, 0.5, f1)]; }; yield* over(3, k => base((1 - smooth(0, 1, k)) * 4)); yield* wait(0);
+  for (let i = 0; i < 3; i++) for (const who of [0, 1]) { const s = who ? -1 : 1, miss = pick([-0.75, 0.6, 1.2]) * s; let start = null; yield* over(1.8, k => { base(0); if (!start) { start = muz[who]; burst(...start, 8, 120, WHITE, 0.4, 8); } const e = project(-(-2.7) * s * 1 + miss, 0, Z), x = lerp(start[0], e[0], k), y = lerp(start[1], e[1], k) - sin(k * Math.PI) * 230, k2 = max(0, k - 0.05), x2 = lerp(start[0], e[0], k2), y2 = lerp(start[1], e[1], k2) - sin(k2 * Math.PI) * 230; line(x, y, x2, y2, 3.5, WHITE, 1, 20); }); const X = 2.7 * s + miss; land.rings.push({ x: X, z: Z, r: 0, a: 0.4 }); const e = project(X, 0, Z); burst(e[0], e[1], 22, 170, who ? b : a, 1, 14, 160); yield* over(0.5, () => base(0)); }
+  yield* over(1.2, () => { base(0); text('...', W / 2, H * 0.4, 50, 3, WHITE); }); yield* over(3.6, k => { base(0, back(k * 3), back(k * 3 - 0.6)); }); yield* over(3, k => { base(smooth(0, 1, k) * 4.6, 1, 1); }); land.speedTo = 1;
+}
+function* pong() {                 // two bars and a ball
+  const c = tint(0), x0 = W * 0.27, x1 = W * 0.73, y0 = H * 0.08, y1 = H * 0.47; land.sunTo = 0; land.dimTo = 0.6; let bx = W / 2, by = H * 0.27, vx = 300 * pick([-1, 1]), vy = 120, a = by, b = by, s = [0, 0], t = 0, hits = 0, end = 0;
+  while (end < 3) { const dt = yield; t += dt; const A = smooth(0, 1, t) * (1 - smooth(2.2, 3, end)); if (!end) { bx += vx * dt; by += vy * dt; if (by < y0 || by > y1) vy = abs(vy) * (by < y0 ? 1 : -1); const slow = hits > 7 ? 60 : 330, tr = (p, on) => p + clamp((on ? by : (y0 + y1) / 2) - p, -slow * dt, slow * dt); a = tr(a, vx < 0); b = tr(b, vx > 0); for (const [px, py, d] of [[x0 + 14, a, 1], [x1 - 14, b, -1]]) if (vx * d < 0 && (bx - px) * d < 0 && (bx - px) * d > -30 && abs(by - py) < 56) { vx = -vx * 1.05; vy = (by - py) * 6 + rand(-40, 40); hits++; burst(bx, by, 6, 100, WHITE, 0.4, 6); } if (bx < x0 - 60 || bx > x1 + 60) { end = 0.001; s[bx < x0 ? 1 : 0]++; } } else { end += dt; bx += vx * dt * 1.4; by += (vy + end * 500) * dt; }
+    path([x0, a - 42, x0 + 12, a - 42, x0 + 12, a + 42, x0, a + 42], 2.2 * TH, c, A, 12, true); path([x1, b - 42, x1 - 12, b - 42, x1 - 12, b + 42, x1, b + 42], 2.2 * TH, tint(2), A, 12, true); for (let y = y0; y < y1; y += 30) line(W / 2, y, W / 2, y + 14, 1.6, WHITE, 0.4 * A, 6); path([bx - 7, by - 7, bx + 7, by - 7, bx + 7, by + 7, bx - 7, by + 7], 2.4 * TH, WHITE, A, 16, true); text(String(s[0]), W / 2 - 60, H * 0.09, 50, 2.6, c, A); text(String(s[1]), W / 2 + 60, H * 0.09, 50, 2.6, tint(2), A); if (end > 0.7) text(end < 5 ? 'BALL?' : '', W / 2, H * 0.24, 46, 2.6, WHITE, A); }
+}
+function* lights() {               // a laser show with no audience, or is there
+  const T = 17, n = 9; land.dimTo = 0.45; let beat = 0; yield* over(T, (k, t) => { const a = inout(t, T, 1), b = t * 2.1, mode = floor(b / 8) % 4; for (const [s, X] of [[0, W * 0.12], [1, W * 0.88], [2, W * 0.5]]) for (let i = 0; i < n; i++) { const u = i / (n - 1) - 0.5, on = mode === 3 ? (floor(b * 2) + i) % 3 === 0 : 1, ang = -Math.PI / 2 + (mode === 0 ? u * 1.5 * sin(b * 0.8) : mode === 1 ? u * 0.5 + sin(b * 0.7 + s) * 0.7 : mode === 2 ? u * 2 * abs(sin(b * 1.57)) : u * 1.9); if (on) line(X, H * HZ + 6, X + cos(ang) * 1100, H * HZ + 6 + sin(ang) * 1100, 1.6 * TH, tint(s + floor(b / 4)), 0.75 * a, 16); } for (let i = 0; i < 9; i++) { const X = -3.2 + i * 0.8, Z = 4.4 + (i % 2) * 0.5, [x, y, s] = project(X, rise(X, Z), Z); stand(Z, () => draw('person', (b * 0.5 + i * 0.03) % 1, x, y, s * 0.72, i % 2 ? 1 : -1, tint(i), a, 0, mode === 2 ? 'cheer' : 'dance')); } });
+}
+function* pulse() {                // a heartbeat with other ideas
+  const y = H * 0.3, c = tint(0), things = shuffle(['city', 'cat', 'hill', 'word', 'mountain', 'stairs', 'heart']).slice(0, 4); let p = [-20, 0], x = 0; const flat = l => { x += l; p.push(x, 0); }, beat = () => { for (const [a, b] of [[14, -12], [10, 0], [16, 0], [8, 18], [12, -120], [12, 52], [10, 0], [26, 0], [16, -22], [18, 0]]) { x += a; p.push(x, b); } };
+  land.sunTo = 0; for (let i = 0; i < 3; i++) { flat(90); beat(); }
+  for (const n of things) { flat(80); if (n === 'city') for (let i = 0; i < 7; i++) { const h = rand(40, 130), w = rand(24, 44); p.push(x, -h, x + w, -h); x += w; p.push(x, -20); x += 6; } else if (n === 'cat') { for (const [a, b] of [[0, -46], [10, -60], [2, -88], [14, -68], [18, -68], [14, -88], [2, -60], [8, -46], [70, -52], [26, -84], [10, -78], [-14, -44], [6, 0]]) { x += a; p.push(x, b); } } else if (n === 'stairs') { for (let i = 1; i < 7; i++) { p.push(x, -i * 18, x += 22, -i * 18); } for (let i = 1; i <= 8; i++) p.push(x += 9, -108 * (1 - (i / 8) ** 2)); } else if (n === 'heart') { const h = SHAPES.heart(), k = h.length / 4 | 0; for (let i = 0; i < h.length; i += 2) { const j = (i + k * 2) % (h.length - 2); p.push(x + 60 + h[j] * 100, -50 + h[j + 1] * 100); } x += 60; } else if (n === 'word') { const w = pick(['HI', 'YES', 'LIVE', 'WOW']); for (const ch of w) { for (const st of FONT[ch].st) for (let i = 0; i < st.length; i += 2) p.push(x + st[i] * 90, -90 + st[i + 1] * 90); x += FONT[ch].w * 90 + 26; } } else for (let i = 0; i <= 24; i++) { x += 9; p.push(x, -(n === 'hill' ? sin(i / 24 * Math.PI) * 90 : (1 - abs(i / 12 - 1)) * 120 * (i % 3 === 1 ? 0.85 : 1))); } p.push(x, 0); }
+  flat(80); beat(); flat(W + 200); const v = 260, tail = W * 0.75, L = length(p), T = L / v; const q = resample(p, 2200); let i0 = 0;
+  yield* over((L + tail) / 420, (k, t) => { const head = t * 420, at0 = max(0, head - tail), n = q.length / 2; const cx = along(p, head / L)[0] - W * 0.72; for (let i = max(0, floor(at0 / L * n)); i < min(n - 1, head / L * n); i++) { const f = 1 - (head - i / n * L) / tail; line(q[i * 2] - max(0, cx), y + q[i * 2 + 1], q[i * 2 + 2] - max(0, cx), y + q[i * 2 + 3], 2.8 * TH, c, f, 16); } if (head < L) { const e = along(p, head / L); dot(e[0] - max(0, cx), y + e[1], 4.5, WHITE, 1, 30); } });
+}
+function* linewalk() {             // somebody walking on a line that stops
+  const c = tint(1), y = H * 0.4, s = 105; let L = 0, x = -60, t = 0; const gap = W * 0.5; let end = gap, pen = null; const ln0 = (a, b) => line(a, y, b, y, 3 * TH, c, 1, 16), man = (pose, dir = 1, yy = y) => draw('person', t * 1.1 % 1, x, yy - 1, s, dir, c, 1, 0, pose); land.sunTo = 0.2;
+  yield* over(1, k => ln0(0, end * k)); while (x < end - 16) { const dt = yield; t += dt; x += 95 * dt; ln0(0, end); man('walk'); }
+  yield* over(1, (k, tt, dt) => { t += dt; ln0(0, end); man('stand'); text('?', x + 10, y - s - 60, 36, 2.6, WHITE); }); yield* over(2.2, (k, tt, dt) => { t += dt * 2; ln0(0, end); man('cheer'); text(pick(['HEY!']), x + 70, y - s - 50 + sin(tt * 20) * 2, 30, 2.4, WHITE); });
+  const make = pick(['bridge', 'bridge', 'stairs', 'bike']), pencil = (px, py) => at(px, py, 1, 1, -0.7, () => { path([0, 0, 22, -9, 150, -9, 150, 9, 22, 9], 2, WHITE, 1, 10, true); line(22, -9, 22, 9, 1.5, WHITE); line(130, -9, 130, 9, 1.5, WHITE); });
+  if (make === 'bridge') { yield* over(2.6, (k, tt, dt) => { t += dt; const e = lerp(end, W + 60, smooth(0, 1, k)); ln0(0, e); pencil(e, y); man('stand'); }); while (x < W + 80) { const dt = yield; t += dt; x += 110 * dt; ln0(0, W + 60); man('walk'); if (x > W * 0.6 && x < W * 0.75) text(pick(['THANKS!']), x + 60, y - s - 50, 26, 2.2, WHITE); } }
+  else if (make === 'stairs') { const st = [end, y]; for (let i = 1; i <= 8; i++) st.push(end + (i - 1) * 55, y - i * 26, end + i * 55, y - i * 26); st.push(W + 60, y - 208); yield* over(3, (k, tt, dt) => { t += dt; ln0(0, end); const p = trim(st, 0, k), l = p.length; path(p, 3 * TH, c, 1, 16); if (l) pencil(p[l - 2], p[l - 1]); man('stand'); }); while (x < W + 80) { const dt = yield; t += dt; x += 100 * dt; ln0(0, end); path(st, 3 * TH, c, 1, 16); const i = clamp(floor((x + 14 - end) / 55) + 1, 0, 8); man('walk', 1, y - i * 26); } }
+  else { const bike = (bx, r) => { for (const o of [-34, 34]) { path(circle(bx + o, y - 26, 24), 2.4, WHITE, 1, 10); for (let i = 0; i < 4; i++) line(bx + o, y - 26, bx + o + cos(r + i * 1.57) * 24, y - 26 + sin(r + i * 1.57) * 24, 1.2, WHITE, 0.6, 5); } path([bx - 34, y - 26, bx - 10, y - 62, bx + 24, y - 62, bx + 34, y - 26], 2.4, WHITE); path([bx - 10, y - 62, bx, y - 26, bx + 24, y - 62, bx + 20, y - 78, bx + 34, y - 78], 2.4, WHITE); }; yield* over(2.6, (k, tt, dt) => { t += dt; ln0(0, lerp(end, W + 60, k)); if (k > 0.5) { FADE = (k - 0.5) * 2; bike(end + 60, 0); FADE = 1; } pencil(lerp(end, W + 60, k), y); man('stand'); }); while (x < end + 60) { const dt = yield; t += dt; x += 95 * dt; ln0(0, W + 60); bike(end + 60, 0); man('walk'); } let v = 0; while (x < W + 120) { const dt = yield; t += dt; v = min(330, v + 160 * dt); x += v * dt; ln0(0, W + 60); bike(x, x * 0.04); at(x - 14, y - 44, s, s, 0.12, () => sketch([[0, -0.1, 0.12, 0.05 + sin(x * 0.04) * 0.08, 0.1 + cos(x * 0.04) * 0.07, 0.28 + sin(x * 0.04) * 0.07], [0, -0.1, 0.04, -0.4], [0.04, -0.37, 0.2, -0.24, 0.38, -0.3], shut(circle(0.06, -0.52, 0.085, 14))], 2, c)); } }
+}
+function* hops() {                 // rabbits, in order of size
+  const dir = pick([-1, 1]), n = randi(2, 5), Z = 4.4, half = (W / 2) * Z / F + 0.8; yield* over((half * 2 + n * 0.9) / 1.15, (k, t) => { for (let i = 0; i < n; i++) { const X = -half - i * 0.85 + t * 1.15 - (i === n - 1 && t > 5 ? min(0.4, (t - 5) * 0.2) : 0); if (X < -half - 0.4) continue; const [x, y, s] = project(X * dir, rise(X * dir, Z), Z); stand(Z, () => draw('rabbit', (t * 1.35 - i * 0.22 + 9) % 1, x, y, s * lerp(0.95, 0.42, i / max(1, n - 1)), dir, tint(i + 1))); } });
+}
+function* world3() {               // a small planet with traffic
+  const x = W * 0.5, y = H * 0.28, r = 175; land.sunTo = 0; yield* over(17, (k, t) => { const a = inout(t, 17, 1.2), s = back(t / 1.4) * (1 - smooth(15.8, 17, t)); globe(x, y, r * s, t * 0.35, tint(3), a, 0.35, 1.7); const h = t * 0.95, ex = cos(h) * 1.32, ez = sin(h) * 1.32, px = x + ex * r * s, py = y + ez * r * 0.36 * s - sin(h * 1.0) * 0; if (ez > -0.35 || abs(ex) > 1.02) at(px, py, 26, 26, 0, () => { const d = -sin(h) > 0 ? 1 : -1; at(0, 0, d, 1, 0, () => path([1, 0, 0.2, -0.14, -0.1, -0.7, -0.3, -0.7, -0.15, -0.12, -0.8, -0.05, -1.05, -0.35, -1, 0.1, 1, 0], 1.8, tint(1), a, 10)); }); const tr = []; for (let i = 0; i < 24; i++) { const q = h - i * 0.045, X = cos(q) * 1.32, zz = sin(q) * 1.32; if (zz > -0.35 || abs(X) > 1.02) tr.push(x + X * r * s, y + zz * r * 0.36 * s); else { path(tr, 1, tint(1), 0.4 * a, 5); tr.length = 0; } } path(tr, 1, tint(1), 0.4 * a, 5); draw('person', t * 0.9 % 1, x, y - r * s - 1, 34 * s, 1, WHITE, a, 0, 'walk'); });
+}
+function* storm() {                // vector weather
+  land.dimTo = 0.5; const c = tint(3), T = 15, drops = Array.from({ length: 90 }, () => [rand(0, 1.1), rand(0, 1), rand(0.8, 1.3)]); let next = 1.5, bolt = null, ba = 0; const cl = x => soften([x - 130, 0, x - 110, -34, x - 60, -40, x - 30, -76, x + 30, -76, x + 60, -44, x + 110, -40, x + 130, 0], 2, true);
+  yield* over(T, (k, t, dt) => { const a = inout(t, T, 1.2); for (let i = 0; i < 6; i++) at((i + 0.5) / 6 * W + sin(t * 0.3 + i) * 30, H * (0.1 + 0.035 * (i % 2)), 1, 1, 0, () => { fill([0, -20, ...cl(0)], BACK); path(cl(0), 2 * TH, c, 0.9 * a, 12); }); for (const d of drops) { const y = (d[1] + t * d[2]) % 1, yy = H * 0.15 + y * H * 0.45, x = d[0] * W - y * 60; line(x, yy, x - 5, yy + 26, 1.4, c, 0.5 * a, 6); } if ((next -= dt) < 0) { next = rand(1.8, 4); ba = 1; const X = rand(-3, 3), Z = rand(5, 9), [ex, ey] = project(X, rise(X, Z), Z); bolt = []; const sx = ex + rand(-120, 120); for (let i = 0; i <= 12; i++) bolt.push(lerp(sx, ex, i / 12) + (i && i < 12 ? rand(-36, 36) : 0), lerp(H * 0.14, ey, i / 12)); land.rings.push({ x: X, z: Z, r: 0, a: 0.5 }); burst(ex, ey, 14, 150, WHITE, 0.8, 10, 200); } if (ba > 0) { ba -= dt * 1.7; const f = ba > 0.75 || (ba < 0.6 && ba > 0.4) ? 1 : max(0, ba) * 0.6; path(bolt, 4 * TH, WHITE, f, 40); land.dimTo = 0.5 + f * 0.7; } else land.dimTo = 0.5; });
+}
+function* insert() {               // nobody at the controls
+  const c = tint(1); land.dimTo = 0.35; land.sunTo = 0; yield* over(4, (k, t) => { text('GAME OVER', W / 2, H * 0.24, 100, 4 * TH, tint(2), inout(t, 4, 0.5), 0.5, 22); }); let n = 9; for (; n >= 0; n--) { const paid = n === 3; yield* over(1, (k) => { text('CONTINUE?', W / 2, H * 0.17, 54, 3 * TH, c, 1); text(String(n), W / 2, H * 0.27, 130, 4.5 * TH, tint(2), 1 - k * 0.5, 0.5, 26); if (paid && k > 0.2) at(W / 2 + 160, lerp(H * 0.02, H * 0.42, k * k), 24 * abs(cos(k * 14)) + 2, 24, 0, () => path(circle(0, 0, 1), 2.4, c)); }); if (paid) break; }
+  yield* over(2.6, (k, t) => text('THANK YOU', W / 2, H * 0.22, 90, 4 * TH, tint(0), floor(t * 5) % 2 ? 1 : 0.4, 0.5, 24)); land.speedTo = 3; land.dimTo = 1; yield* wait(2);
+}
+function* drake() {                // a dragon made of rings
+  const c = tint(4), T = 24, N = 46, dir = pick([-1, 1]), P = u => [W * (0.5 + dir * 0.68 * sin(u * 0.36 - 1.7)), H * (0.27 + 0.13 * sin(u * 0.95) + 0.05 * sin(u * 2.1))]; let fire = 0; land.sunTo = 0.4;
+  yield* over(T, (k, t, dt) => { const a = inout(t, T, 0.6, 1); let last = null; for (let i = N; i >= 0; i--) { const u = t * 0.62 - i * 0.045, [x, y] = P(u), [x2, y2] = P(u + 0.02), an = atan2(y2 - y, x2 - x), f = i / N, r = 30 * (f < 0.12 ? 0.75 + f * 2 : 1.08 * (1 - f) + 0.08), nx = -sin(an), ny = cos(an), p = [x + nx * r, y + ny * r, x - nx * r, y - ny * r], cc = mix(c, tint(2), f); at(x, y, 1, 1, an, () => path(circle(0, 0, r * 0.36, 16, 0, TAU, r), 1.7 * TH, cc, a, 8)); if (last) { line(last[0], last[1], p[0], p[1], 1.6, cc, a * 0.8, 6); line(last[2], last[3], p[2], p[3], 1.6, cc, a * 0.8, 6); const up = p[3] < p[1] ? 2 : 0; if (i % 3 === 0) path([last[up], last[up + 1], (last[up] + p[up]) / 2 - cos(an) * 10, min(last[up + 1], p[up + 1]) - 16 * (1 - f), p[up], p[up + 1]], 1.6, tint(1), a, 7); } last = p; if (i === 12 || i === 30) { const s = sin(t * 5 + i) * 14; path([p[0], p[1], p[0] - cos(an) * 20 + s, p[1] + 30, p[0] + 6 + s, p[1] + 38], 2, cc, a, 8); } }
+    const u = t * 0.62, [x, y] = P(u), [x2, y2] = P(u + 0.03), an = atan2(y2 - y, x2 - x), fl = cos(an) < 0 ? -1 : 1; at(x, y, 44, 44 * fl, an, () => { path(soften([-0.6, -0.55, 0.2, -0.7, 0.7, -0.35, 1.5, -0.35, 1.6, -0.05, 0.8, 0.05], 2), 2.4 * TH, c, a, 14); path(soften([-0.6, 0.6, 0.3, 0.65, 1.3, 0.38, 1.35, 0.18, 0.8, 0.05], 2), 2.4 * TH, c, a, 14); path([0.1, -0.65, -0.7, -1.4, -0.3, -0.7], 2, tint(1), a); path([0.35, -0.62, -0.2, -1.3, 0.1, -0.7], 2, tint(1), a); dot(0.55, -0.32, 4, WHITE, a, 16); for (const s of [0, 1]) { const w = []; for (let i = 0; i < 9; i++) w.push(1.45 - i * 0.22, -0.15 + s * 0.2 + sin(i * 0.8 - t * 5) * 0.1 * i * 0.4 + i * (s ? 0.09 : -0.04)); path(w, 1.4, tint(1), a, 6); } });
+    fire -= dt; if (fire < -4 && x > W * 0.2 && x < W * 0.8) fire = 1.4; if (fire > 0) for (let i = 0; i < 4; i++) { const q = an + rand(-0.25, 0.25), v = rand(350, 560); bits.push({ x: x + cos(an) * 66, y: y + sin(an) * 66, vx: cos(q) * v, vy: sin(q) * v, a: q, va: 0, len: rand(10, 26), c: tint(pick([1, 4])), t: 0, life: rand(0.4, 0.8), g: -120 }); } });
+}
+function* hugecat() {              // something behind the horizon wants the sun
+  land.sunTo = 1; land.thing = 'sun'; land.speedTo = 0.3; const c = tint(0), side = pick([-1, 1]), X = W / 2 + side * 330; yield* wait(2.5); let bat = 0, hit = 0;
+  yield* over(15, (k, t, dt) => { const up = smooth(0, 1.6, t) * 0.35 + smooth(3, 5, t) * 0.65 - smooth(12.4, 14.6, t), y = H * HZ + 230 - up * 345, look = -side, blink = t % 3.7 < 0.14; if (up <= 0) return; at(X, y, 180, 180, sin(t * 0.8) * 0.03, () => { const head = soften([-0.8, 0.9, -0.92, 0.2, -0.85, -0.3, -0.8, -0.95, -0.38, -0.62, 0.38, -0.62, 0.8, -0.95, 0.85, -0.3, 0.92, 0.2, 0.8, 0.9], 2); fill([0, 0.4, ...head], BACK); path(head, 3 * TH, c, 1, 18); for (const s of [-1, 1]) { path([s * 0.72, -0.72, s * 0.66, -0.45, s * 0.46, -0.56], 1.8, tint(2), 0.8); if (blink) line(s * 0.4 - 0.16, -0.05, s * 0.4 + 0.16, -0.05, 2.6, tint(1)); else { path(soften([s * 0.4 - 0.2, -0.05, s * 0.4, -0.24, s * 0.4 + 0.2, -0.05, s * 0.4, 0.12], 2, true), 2.4, tint(1), 1, 14); line(s * 0.4 + look * 0.07, -0.16, s * 0.4 + look * 0.07, 0.04, 7, tint(1), 1, 12); } for (let i = -1; i <= 1; i++) line(s * 0.3, 0.32 + i * 0.05, s * 1.25, 0.28 + i * 0.16, 1.4, c, 0.7, 6); } path([-0.07, 0.22, 0.07, 0.22, 0, 0.3], 2, tint(2), 1, 8, true); path(soften([-0.18, 0.42, -0.04, 0.44, 0, 0.3, 0.04, 0.44, 0.18, 0.42], 1), 2, c); });
+    const b = t > 6 && t < 11 ? max(0, sin((t - 6) * Math.PI / 1.65)) ** 2 : 0; if (b > 0.02) { const px = lerp(X, W / 2 + side * 110, b), py = H * HZ - 40 - b * 60; const arm = [X + side * -60, H * HZ + 150, lerp(X, px, 0.6), py + 60, px, py]; path(arm, 46, BACK, 1, 0); path(soften([arm[0] - 24, arm[1], arm[2] - 26, arm[3], px - 28, py + 6, px - 20, py - 26, px + 20, py - 26, px + 28, py + 6, arm[2] + 26, arm[3], arm[0] + 24, arm[1]], 2), 2.8 * TH, c, 1, 14); if (b > 0.9 && !bat) { bat = 1; hit++; burst(W / 2 + side * 100, py, 12, 130, LOOK.sun, 0.7, 12); land.shift -= side * 0.0; world.knock = side; } } else bat = 0; if (hit) land.sunTo = 1 - hit * 0.3; });
+  land.sunTo = 1; land.speedTo = 1; yield* wait(1);
+}
+function* rainbow() {              // a unicorn, obviously
+  const dir = pick([-1, 1]), y0 = H * 0.5, R = W * 0.4, cols = [0, 0.08, 0.15, 0.38, 0.58, 0.78], own = LOOK.c.length > 1, P = k => [W / 2 - dir * cos(k * Math.PI) * R * 1.35, y0 - sin(k * Math.PI) * H * 0.29]; yield* over(12, (k, t) => { const h = smooth(0, 0.62, k) * 1.02, fade = 1 - smooth(0.82, 1, k); cols.forEach((q, i) => { const p = []; for (let j = 0; j <= 50; j++) { const u = j / 50 * h, [x, y] = P(u); p.push(x, y + i * 11); } path(p, 3, own ? hsl(q) : tint(i), fade * 0.9, 9); }); if (h < 1.01) { const [x, y] = P(h), [x2, y2] = P(h + 0.01); at(x, y, 150 * dir, 150, (atan2(y2 - y, (x2 - x) * dir)) * 1, () => sketch(beast('unicorn', t * 1.7 % 1, 1), 2.4 * TH, WHITE, 1, 14)); if (chance(0.6)) spark(x - dir * 40, y - 40, 60, own ? hsl(Math.random()) : tint(0), 1, 6, 40); } });
+}
+
+// ---------------------------------------------------------------- mouse
+function mouseDown(x, y) {
+  if (y > H * HZ + 20) { const Z = clamp(CAM * F / (y - H * HZ), 2.2, 20); land.rings.push({ x: (x - W / 2) * Z / F, z: Z, r: 0, a: 0.4 }); } else land.rings.push({ x: (x - W / 2) * 9 / F, z: 9, r: 0, a: 0.3 });
+  burst(x, y, 9, 80, tint(0), 0.5, 8);
+}
+
+// ---------------------------------------------------------------- director
+const COMMON = { title: 12, crawl: 4, asteroids: 5, lander: 5, origami: 6, solids: 5, gallop: 7, breach: 4, spirograph: 5, tunnel: 4, saucer: 5, flock: 5, balloon: 5, launch: 5, tanks: 4, pong: 4, lights: 4, pulse: 5, linewalk: 6, hops: 5, globetrot: 4, storm: 4 };
+const RARE = { insert: 3, dragon: 3, hugecat: 3, unicorn: 3 };
+Object.assign(director, { common: COMMON, rare: RARE, run: { title, crawl, asteroids, lander, origami, solids, gallop, breach, spirograph, tunnel, saucer, flock, balloon, launch, tanks, pong, lights, pulse, linewalk, hops, globetrot: world3, storm, insert, dragon: drake, hugecat, unicorn: rainbow },
+  calm() { Object.assign(land, { dimTo: 1, speedTo: 1, sunTo: 1, shift: 0, flatTo: 0 }); } });
+function shiftLand(to) { if (land.k < 1 || to === land.to) return; land.from = land.to; land.to = to; land.k = 0; land.left = rand(100, 180); }
+
+// ---------------------------------------------------------------- frame
+function resize() { if (!sizeLines()) return; stars = Array.from({ length: 150 }, () => ({ x: Math.random(), y: Math.random() ** 1.3 * HZ, r: rand(0.6, 1.5), a: rand(0.25, 0.9), f: rand(0.5, 2.5), p: rand(0, TAU) })); }
+let sunHid = 0;
+function update(dt) {
+  begin(); world.t += dt; world.placed = []; world.front = [];
+  const e = 1 - Math.exp(-dt * 2.2); land.dim += (land.dimTo - land.dim) * e; land.speed += (land.speedTo - land.speed) * e; land.flat += (land.flatTo - land.flat) * e; land.sun += (land.sunTo - land.sun) * (1 - Math.exp(-dt * 0.9));
+  land.z += dt * 0.55 * FLY * land.speed; if (land.k < 1) land.k = min(1, land.k + dt / 5);
+  if (LAND === 'auto' && (land.left -= dt) < 0 && !director.cur) shiftLand(pick(LANDS.filter(l => l !== land.to)));
+  if (land.sun < 0.03 && land.sunTo === 0 && !sunHid) { sunHid = 1; land.thing = pick(['sun', 'planet', 'moon']); } else if (land.sun > 0.5) sunHid = 0;
+  for (const r of land.rings) { r.r += dt * 4.5; r.a *= Math.exp(-dt * 0.9); } land.rings = land.rings.filter(r => r.a > 0.02 && r.r < 26);
+  mouseEase(dt); const over = mouse.y > H * HZ + 30; if (over) { land.mz = clamp(CAM * F / (mouse.y - H * HZ), 2.4, 14); land.mx = (mouse.x - W / 2) * land.mz / F; } land.lift += ((over ? 0.55 * mouse.near : 0) - land.lift) * (1 - Math.exp(-dt * 5));
+  drawSky(dt); direct(dt); if (land.dim > 0.02) drawLand(); for (const f of world.front) f(); drawBits(dt);              // events draw on the sky; stand() puts things into the land, which covers what is behind it
+}
+function render() { VARS.set([...LOOK.sky, 0, HZ + 0.04, land.sun * land.dim]); present(); }
+if (initLines(`vec3 a = v[0].rgb; float y = p.y / res.y; vec3 c = y < v[1].x ? a * (0.12 + 0.9 * pow(y / v[1].x, 3.0)) : a * 0.3; float d = length((p - vec2(res.x * 0.5, res.y * v[1].x)) / vec2(res.x * 0.7, res.y * 0.35)); return (y < v[1].x ? c + a * 0.8 * exp(-d * d * 2.5) * v[1].y : c);`)) start();
+</script>
+</body>
+</html>

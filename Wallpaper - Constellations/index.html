@@ -1,0 +1,597 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Constellations Wallpaper</title>
+<script type="application/json" id="wallpaper-settings">
+{
+ "about": "Settings panel for the Backgrounds app. Each param is one #key=value option of this page.",
+ "name": "Constellations",
+ "description": "A slowly turning night sky over a quiet hill. Stars join up into new constellations, which then get up and do things.",
+ "mouse": "Stars around the pointer join hands. Click to make a wish.",
+ "params": [
+  {"key": "color", "label": "Starlight", "type": "select", "default": "silver", "options": [["silver", "Silver"], ["blue", "Ice blue"], ["gold", "Gold"], ["rose", "Rose"], ["mixed", "Every figure its own"]]},
+  {"key": "place", "label": "Below the sky", "type": "select", "default": "hill", "options": [["hill", "A hill"], ["pines", "Pine forest"], ["desert", "Desert"], ["none", "Nothing, just sky"]]},
+  {"key": "messages", "label": "Your messages", "type": "text", "default": "", "placeholder": "Hi Sam|Call Mom|Go outside", "help": "Separate them with | . They are mixed in with the built-in ones."},
+  {"key": "only", "label": "Only my messages", "type": "toggle", "default": false, "help": "Leaves out the built-in messages."},
+  {"key": "events", "label": "Events", "type": "select", "default": "normal", "options": [["off", "Off"], ["calm", "Now and then"], ["normal", "Normal"], ["busy", "Often"]]},
+  {"key": "stars", "label": "Stars", "type": "range", "min": 0.3, "max": 2, "step": 0.1, "default": 1},
+  {"key": "turn", "label": "Turning speed", "type": "range", "min": 0, "max": 5, "step": 0.25, "default": 1, "help": "How fast the sky turns. At 1 it takes about an hour."},
+  {"key": "milky", "label": "Milky Way", "type": "range", "min": 0, "max": 1.5, "step": 0.1, "default": 1},
+  {"key": "bright", "label": "Brightness", "type": "range", "min": 0.3, "max": 1.3, "step": 0.05, "default": 1, "help": "Turn down for a calmer desktop behind your icons."},
+  {"key": "event", "label": "Repeat one event", "type": "select", "group": "testing", "default": "", "options": [["", "Off (normal)"], ["chart", "chart"], ["wander", "wander"], ["hunt", "hunt"], ["wish", "wish"], ["meteor", "meteor"], ["shower", "shower"], ["leviathan", "leviathan"], ["angler", "angler"], ["cow", "cow"], ["satellite", "satellite"], ["sneeze", "sneeze"], ["dots", "dots"], ["sweeper", "sweeper"], ["dance", "dance"], ["dropped", "dropped"], ["lanterns", "lanterns"], ["trails", "trails"], ["clockface", "clockface"], ["scope", "scope"], ["archer", "archer"], ["snack", "snack"], ["draco", "draco (rare)"], ["cord", "cord (rare)"], ["comet", "comet (rare)"], ["guests", "guests (rare)"], ["all", "All, one after another"]]},
+  {"key": "speed", "label": "Time speed", "type": "range", "min": 0.25, "max": 10, "step": 0.25, "default": 1, "group": "testing", "help": "Runs time faster (for testing)."},
+  {"key": "debug", "label": "Debug overlay", "type": "toggle", "default": false, "group": "testing"}
+ ]
+}
+</script>
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #02040c; }
+  canvas { width: 100vw; height: 100vh; display: block; }
+  #dbg { position: fixed; left: 8px; bottom: 8px; color: #fff; background: #000a; font: 12px monospace; padding: 3px 6px; }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<script>
+'use strict';
+/* =====================================================================
+   CONSTELLATIONS: a night sky that joins its own dots
+   Options (add to the end of the address, joined with &):
+     #color=silver      silver blue gold rose mixed      #place=hill  hill pines desert none
+     #stars=1  #turn=1  #milky=1
+     #messages=Hi|Yo    your own messages, separated by |      #only  leaves out the built-in ones
+     #events=normal     off calm normal busy      #bright=1
+     #event=name        test mode: repeat one event (or "all" to cycle through every event)
+     #speed=3           run time faster (for testing)      #debug  show the current event
+     #mouse             follow the pointer in a browser (in the app: Settings, General, "React to the mouse")
+   Events: chart wander hunt wish meteor shower leviathan angler cow satellite sneeze dots sweeper dance
+           dropped lanterns trails clockface scope archer snack
+           rare: draco cord comet guests
+   How it works: the stars turn around a pole; each one can also be pushed aside and springs back. A figure is a line drawing
+   whose corners borrow nearby stars: figure() draws it, with k going from 0 (loose stars) to 1 (joined up).
+   ===================================================================== */
+// ---------------------------------------------------------------- options and small helpers
+const params = new URLSearchParams(location.hash.slice(1));
+const num = (k, d, a, b) => { const v = parseFloat(params.get(k)); return isFinite(v) ? Math.min(b, Math.max(a, v)) : d; };
+const EVENTS_MODE = params.get('events') || 'normal', FORCE = params.get('event'), DEBUG = params.has('debug');
+const BRIGHT = num('bright', 1, 0.1, 2), TIME_SCALE = num('speed', 1, 0.05, 30), FPS = 30;
+const OWN = (params.get('messages') || '').split('|').map(s => s.trim()).filter(Boolean), ONLY = params.has('only') && OWN.length > 0;
+const TAU = Math.PI * 2, { sin, cos, abs, floor, round, ceil, min, max, hypot, atan2, sqrt } = Math;
+const rand = (a, b) => a + Math.random() * (b - a);
+const randi = (a, b) => floor(rand(a, b + 1));
+const pick = arr => arr[floor(Math.random() * arr.length)];
+const chance = p => Math.random() < p;
+const clamp = (v, a = 0, b = 1) => (v < a ? a : v > b ? b : v);
+const lerp = (a, b, k) => a + (b - a) * k;
+const smooth = (a, b, v) => { const t = clamp((v - a) / (b - a)); return t * t * (3 - 2 * t); };
+const inout = (t, T, a = 0.6, b = a) => smooth(0, a, t) * (1 - smooth(T - b, T, t));      // fades in, stays, fades out
+const back = k => { k = clamp(k); return 1 + 2.7 * (k - 1) ** 3 + 1.7 * (k - 1) ** 2; };   // overshoots a little
+const shuffle = a => { for (let i = a.length - 1; i > 0; i--) { const j = randi(0, i); [a[i], a[j]] = [a[j], a[i]]; } return a; };
+const hash = n => { const s = sin(n * 127.1) * 43758.5453; return s - floor(s); };
+const wob = (x, s = 0) => sin(x + s) * 0.5 + sin(x * 2.3 + s * 1.7) * 0.3 + sin(x * 4.1 + s * 3.1) * 0.2;
+function weighted(obj) {
+  const e = Object.entries(obj); let r = Math.random() * e.reduce((a, [, w]) => a + w, 0);
+  for (const [k, w] of e) if ((r -= w) < 0) return k;
+  return e[0][0];
+}
+const bag = list => { let b = []; return () => { if (!b.length) b = shuffle([...list]); return b.pop(); }; };   // everything once before anything twice
+const hsl = (h, s = 1, l = 0.55) => { const f = n => { const k = (n + (((h % 1) + 1) % 1) * 12) % 12; return l - s * min(l, 1 - l) * max(-1, min(k - 3, 9 - k, 1)); }; return [f(0), f(8), f(4)]; };
+const mix = (a, b, k) => a.map((v, i) => v + (b[i] - v) * k);
+const hex = (v, d) => { const m = /^#?([0-9a-f]{6})$/i.exec(v || ''); return m ? [0, 2, 4].map(i => parseInt(m[1].substr(i, 2), 16) / 255) : d; };
+const ownBag = bag(OWN);
+const message = builtin => ONLY || (OWN.length && chance(0.45)) ? ownBag() : builtin();   // one of yours, or one of ours
+const clock = () => { const d = new Date(); return { h: d.getHours(), m: d.getMinutes(), s: d.getSeconds(), text: d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }).toUpperCase().replace(/\s+/g, ' ') }; };
+
+// ---------------------------------------------------------------- events
+// An event is a generator; every frame it receives dt. over(3, fn) runs fn(k 0..1, seconds, dt) for 3 seconds.
+const world = { t: 0 };
+function* over(T, fn) { let t = 0; while (t < T) { const dt = yield; t += dt; fn(min(1, t / T), t, dt); } }
+function* wait(T) { let t = 0; while (t < T) t += yield; }
+const director = { cur: null, name: '', cool: FORCE ? 1.5 : EVENTS_MODE === 'calm' ? 25 : 7, last: [], idx: 0, common: {}, rare: {}, run: {}, calm() {}, fits: () => true };
+const GAP = { calm: [70, 160], busy: [4, 10] }[EVENTS_MODE] || [14, 32];
+function direct(dt) {
+  const D = director;
+  if (D.cur) {
+    let r; try { r = D.cur.next(dt); } catch (e) { console.error('event ' + D.name, e); r = { done: true }; }
+    if (r.done) { D.cur = null; D.name = ''; D.cool = FORCE ? 1.5 : rand(...GAP); D.calm(); }
+  } else if ((FORCE || EVENTS_MODE !== 'off') && (D.cool -= dt) <= 0) {
+    const all = Object.keys(D.run); let name, tries = 0;
+    if (FORCE) name = FORCE === 'all' ? all[D.idx++ % all.length] : FORCE;
+    else do name = weighted(chance(0.14) ? D.rare : D.common); while (tries++ < 200 && (D.last.includes(name) || !D.fits(name)));
+    if (!D.run[name]) { D.cool = 1e9; return; }
+    D.last.push(name); if (D.last.length > all.length * 0.5) D.last.shift();
+    D.name = name; D.cur = D.run[name]();
+    try { D.cur.next(0); } catch (e) { console.error('event ' + name, e); D.cur = null; D.calm(); }
+  }
+}
+
+// ---------------------------------------------------------------- mouse
+// The Backgrounds app calls wallpaperMouse('move' | 'down' | 'leave', x, y), x and y from 0 to 1, while its
+// "React to the mouse" switch is on. In a browser, #mouse follows the real pointer instead.
+const mouse = { on: false, fx: 0, fy: 0, x: 0, y: 0, still: 0, near: 0 };       // near: 0..1, eases in while the pointer is around
+window.wallpaperMouse = (type, fx, fy) => {
+  if (type === 'leave') { mouse.on = false; return; }
+  if (!mouse.on || type === 'move') mouse.still = 0;
+  Object.assign(mouse, { on: true, fx, fy, x: fx * W, y: fy * H });
+  if (type === 'down') mouseDown(mouse.x, mouse.y);
+};
+if (params.has('mouse')) {
+  for (const t of ['pointermove', 'pointerdown']) addEventListener(t, e => wallpaperMouse(t === 'pointerdown' ? 'down' : 'move', e.clientX / innerWidth, e.clientY / innerHeight));
+  document.addEventListener('pointerleave', () => wallpaperMouse('leave', 0, 0));
+}
+function mouseEase(dt) { mouse.still += dt; mouse.near += ((mouse.on && mouse.still < 5 ? 1 : 0) - mouse.near) * (1 - Math.exp(-dt * 4)); if (!mouse.on && mouse.near < 0.01) mouse.near = 0; }
+
+// ---------------------------------------------------------------- frame loop: 30 a second, simulated in small steps
+let dbg = null, lastFrame = 0;
+if (DEBUG) { dbg = document.createElement('div'); dbg.id = 'dbg'; document.body.append(dbg); }
+function frame(now) {
+  requestAnimationFrame(frame);
+  if (now - lastFrame < 1000 / FPS - 2) return;
+  let dt = min(0.1, (now - lastFrame) / 1000) * TIME_SCALE; lastFrame = now; const all = dt;
+  while (dt > 0) { update(min(dt, 0.05)); dt -= 0.05; }
+  render(all);
+  if (dbg) dbg.textContent = director.name || '-';
+}
+function start() { resize(); addEventListener('resize', resize); requestAnimationFrame(frame); }
+
+// ---------------------------------------------------------------- glowing lines (WebGL2)
+// Everything is drawn in units: the screen is H = 1000 high and W wide. Each line is one instanced quad and the shader
+// works out the distance to it, so lines and their glow are sharp at any size. Lines blend with MAX: joints don't flare.
+let W = 1600, H = 1000, S = 1;                                  // S: device pixels per unit
+const canvas = document.getElementById('c');
+const gl = canvas.getContext('webgl2', { antialias: false, alpha: false, powerPreference: 'low-power' });
+canvas.addEventListener('webglcontextlost', () => setTimeout(() => location.reload(), 1500));
+const LMAX = 40000, LF = 10, LB = new Float32Array(LMAX * LF), TMAX = 60000, TB = new Float32Array(TMAX * 6);
+let ln = 0, tn = 0, batches = [], M = null, GLOW = num('glow', 1, 0, 3), HOT = 0.55, FADE = 1;      // M: current transform, FADE: multiplies everything drawn
+const U = {}; let progs = {}, vaoL, vaoT, vaoN, bufL, bufT, lightTex, lightFB, bakeTex, bakeFB, LW = 1, LH = 1;
+const GLSL = `#version 300 es
+precision highp float;
+uniform vec2 res; uniform float px, time, glow, hot, bright; uniform vec4 v[6]; uniform sampler2D light, baked;
+float h21(vec2 p) { p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }
+float vn(vec2 p) { vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f); return mix(mix(h21(i), h21(i + vec2(1, 0)), f.x), mix(h21(i + vec2(0, 1)), h21(i + vec2(1, 1)), f.x), f.y); }
+float fbm(vec2 p) { float a = 0.5, s = 0.0; for (int i = 0; i < 5; i++) { s += a * vn(p); p = p * 2.03 + 17.3; a *= 0.5; } return s; }
+`;
+function program(vs, fs) {
+  const p = gl.createProgram();
+  for (const [t, s] of [[gl.VERTEX_SHADER, vs], [gl.FRAGMENT_SHADER, fs]]) { const x = gl.createShader(t); gl.shaderSource(x, GLSL + s); gl.compileShader(x); if (!gl.getShaderParameter(x, gl.COMPILE_STATUS) && !gl.isContextLost()) throw new Error(gl.getShaderInfoLog(x)); gl.attachShader(p, x); }
+  gl.linkProgram(p); const u = {}; for (const n of ['res', 'px', 'time', 'glow', 'hot', 'bright', 'v', 'light', 'baked', 'wide']) u[n] = gl.getUniformLocation(p, n);
+  return { p, u };
+}
+const FULL = 'out vec2 uv; void main() { vec2 p = vec2(gl_VertexID == 1 ? 3. : -1., gl_VertexID == 2 ? 3. : -1.); uv = p * 0.5 + 0.5; gl_Position = vec4(p, 0, 1); }';
+// bg: body of "vec3 bg(vec2 p, vec2 q)", p in units from the top left, q = 0..1; bake: the same, drawn once per window size
+function initLines(bg, bake) {
+  if (!gl) { document.body.style.background = '#04060c'; return false; }
+  progs.line = program(`layout(location=0) in vec4 s; layout(location=1) in vec2 wg; layout(location=2) in vec4 c; uniform float wide; out vec2 q; out vec4 col; flat out vec3 lw;
+    void main() { vec2 d = s.zw - s.xy; float l = length(d); vec2 t = l > 0.0001 ? d / l : vec2(1, 0), n = vec2(-t.y, t.x); float g = wide > 0.0 ? wide : wg.y, r = wg.x + g + px;
+      vec2 k = vec2(gl_VertexID & 1, gl_VertexID >> 1); q = vec2(mix(-r, l + r, k.x), mix(-r, r, k.y)); vec2 p = s.xy + t * q.x + n * q.y;
+      col = c; lw = vec3(l, wg.x, g); gl_Position = vec4(p / res * 2.0 - 1.0, 0, 1); gl_Position.y *= -1.0; }`,
+  `in vec2 q; in vec4 col; flat in vec3 lw; uniform float wide; out vec4 o;
+    void main() { float d = length(vec2(max(0.0, max(-q.x, q.x - lw.x)), q.y)), w = max(lw.y, px * 0.55), thin = min(1.0, lw.y / (px * 0.55)); float h = max(0.0, 1.0 - max(0.0, d - w) / (lw.z + 0.001));
+      if (wide > 0.0) { o = vec4(col.rgb * h * h * h * 0.2 * min(1.0, 0.03 + lw.x / 110.0) * min(1.0, 0.35 + lw.y * 0.25), 1); return; }
+      float core = smoothstep(w + px * 0.6, w - px * 0.6, d) * thin; float m = max(col.r, max(col.g, col.b));
+      o = vec4(mix(col.rgb, vec3(m), hot * core * col.a) * core + col.rgb * (h * h * h * 0.42 + h * h * h * h * h * h * 0.25) * glow * thin, 1); o.rgb *= bright; }`);
+  progs.tri = program('layout(location=0) in vec2 s; layout(location=1) in vec4 c; out vec4 col; void main() { col = c; gl_Position = vec4(s / res * 2.0 - 1.0, 0, 1); gl_Position.y *= -1.0; }', 'in vec4 col; out vec4 o; void main() { o = vec4(col.rgb * bright, col.a); }');
+  const page = body => program(FULL, `in vec2 uv; out vec4 o; vec3 bg(vec2 p, vec2 q) { ${body} } void main() { vec2 q = vec2(uv.x, 1.0 - uv.y); vec3 c = bg(q * res, q); o = vec4(c * bright + (h21(gl_FragCoord.xy * 0.731 + fract(time)) - 0.5) / 220.0, 1); }`);
+  progs.bg = page(bg); if (bake) progs.bake = page(bake);
+  vaoN = gl.createVertexArray();
+  vaoL = gl.createVertexArray(); gl.bindVertexArray(vaoL); bufL = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, bufL); gl.bufferData(gl.ARRAY_BUFFER, LB.byteLength, gl.DYNAMIC_DRAW);
+  for (let i = 0; i < 3; i++) { gl.enableVertexAttribArray(i); gl.vertexAttribDivisor(i, 1); }
+  vaoT = gl.createVertexArray(); gl.bindVertexArray(vaoT); bufT = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, bufT); gl.bufferData(gl.ARRAY_BUFFER, TB.byteLength, gl.DYNAMIC_DRAW);
+  gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 24, 0); gl.enableVertexAttribArray(1); gl.vertexAttribPointer(1, 4, gl.FLOAT, false, 24, 8);
+  return true;
+}
+function target(w, h) {
+  const t = gl.createTexture(), f = gl.createFramebuffer(); gl.bindTexture(gl.TEXTURE_2D, t); gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+  for (const [k, x] of [[gl.TEXTURE_MIN_FILTER, gl.LINEAR], [gl.TEXTURE_MAG_FILTER, gl.LINEAR], [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE]]) gl.texParameteri(gl.TEXTURE_2D, k, x);
+  gl.bindFramebuffer(gl.FRAMEBUFFER, f); gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, t, 0); gl.bindFramebuffer(gl.FRAMEBUFFER, null); return [t, f];
+}
+let VARS = new Float32Array(24);                                // v[0..5] in the background shader
+function use(p) {
+  gl.useProgram(p.p); const u = p.u; gl.uniform2f(u.res, W, H); gl.uniform1f(u.px, 1 / S); gl.uniform1f(u.time, world.t % 3600); gl.uniform1f(u.glow, GLOW); gl.uniform1f(u.hot, HOT); gl.uniform1f(u.bright, BRIGHT);
+  if (u.v) gl.uniform4fv(u.v, VARS); if (u.light) gl.uniform1i(u.light, 0); if (u.baked) gl.uniform1i(u.baked, 1); if (u.wide) gl.uniform1f(u.wide, 0);
+}
+function sizeLines() {                                          // returns false when nothing changed
+  if (!gl) return false;
+  const dpr = window.devicePixelRatio || 1, w = max(1, round(innerWidth * dpr)), h = max(1, round(innerHeight * dpr));
+  if (canvas.width === w && canvas.height === h && lightTex) return false;
+  canvas.width = w; canvas.height = h; S = h / H; W = w / S;
+  if (W < 620) { S = w / 620; W = 620; H = h / S; } else if (H !== 1000) { H = 1000; S = h / H; W = w / S; }        // very narrow windows
+  for (const t of [lightTex, bakeTex]) if (t) gl.deleteTexture(t); for (const f of [lightFB, bakeFB]) if (f) gl.deleteFramebuffer(f);
+  LW = max(8, round(w / 12)); LH = max(8, round(h / 12)); [lightTex, lightFB] = target(LW, LH);
+  if (progs.bake) { [bakeTex, bakeFB] = target(w, h); gl.bindFramebuffer(gl.FRAMEBUFFER, bakeFB); gl.viewport(0, 0, w, h); gl.disable(gl.BLEND); gl.bindVertexArray(vaoN); use(progs.bake); gl.uniform1f(progs.bake.u.bright, 1); gl.drawArrays(gl.TRIANGLES, 0, 3); gl.bindFramebuffer(gl.FRAMEBUFFER, null); }
+  return true;
+}
+function begin() { ln = tn = 0; batches = []; M = null; FADE = 1; }
+function batch(kind, at, n) { const b = batches[batches.length - 1]; if (b && b.kind === kind) b.n += n; else batches.push({ kind, at, n }); }
+// c = [r, g, b], a = brightness, g = how far it glows
+function line(x0, y0, x1, y1, w, c, a = 1, g = 14) {
+  if (ln >= LMAX || (a *= FADE) <= 0.003) return;
+  if (M) { const [m0, m1, m2, m3, m4, m5] = M, a0 = x0, a1 = x1; x0 = m0 * a0 + m2 * y0 + m4; y0 = m1 * a0 + m3 * y0 + m5; x1 = m0 * a1 + m2 * y1 + m4; y1 = m1 * a1 + m3 * y1 + m5; }
+  const r = w + g; if ((x0 < -r && x1 < -r) || (x0 > W + r && x1 > W + r) || (y0 < -r && y1 < -r) || (y0 > H + r && y1 > H + r)) return;
+  const i = ln * LF; LB[i] = x0; LB[i + 1] = y0; LB[i + 2] = x1; LB[i + 3] = y1; LB[i + 4] = w * 0.5; LB[i + 5] = g; LB[i + 6] = c[0] * a; LB[i + 7] = c[1] * a; LB[i + 8] = c[2] * a; LB[i + 9] = min(1, a);
+  batch('l', ln++, 1);
+}
+const dot = (x, y, r, c, a = 1, g = 14) => line(x, y, x, y, r * 2, c, a, g);
+function path(p, w, c, a = 1, g = 14, closed = false) { for (let i = 0; i + 3 < p.length; i += 2) line(p[i], p[i + 1], p[i + 2], p[i + 3], w, c, a, g); if (closed && p.length > 4) line(p[p.length - 2], p[p.length - 1], p[0], p[1], w, c, a, g); }
+function tri(x0, y0, x1, y1, x2, y2, c, a = 1) {
+  if (tn + 3 > TMAX) return; const A = a * (a < 1 ? FADE : 1);
+  for (let [x, y] of [[x0, y0], [x1, y1], [x2, y2]]) { if (M) [x, y] = [M[0] * x + M[2] * y + M[4], M[1] * x + M[3] * y + M[5]]; const i = tn++ * 6; TB[i] = x; TB[i + 1] = y; TB[i + 2] = c[0]; TB[i + 3] = c[1]; TB[i + 4] = c[2]; TB[i + 5] = A; }
+  batch('t', tn - 3, 3);
+}
+function fill(p, c, a = 1) { for (let i = 2; i + 3 < p.length; i += 2) tri(p[0], p[1], p[i], p[i + 1], p[i + 2], p[i + 3], c, a); }     // a fan: convex shapes, or shapes that see all of themselves from p[0]
+const box = (x, y, w, h, c, a = 1) => fill([x, y, x + w, y, x + w, y + h, x, y + h], c, a);
+function at(x, y, sx, sy, rot, fn) {                            // draws fn moved, scaled and turned
+  const o = M, k = cos(rot), q = sin(rot), n = [k * sx, q * sx, -q * sy, k * sy, x, y];
+  M = o ? [o[0] * n[0] + o[2] * n[1], o[1] * n[0] + o[3] * n[1], o[0] * n[2] + o[2] * n[3], o[1] * n[2] + o[3] * n[3], o[0] * x + o[2] * y + o[4], o[1] * x + o[3] * y + o[5]] : n; fn(); M = o;
+}
+function circle(x, y, r, n = 0, a0 = 0, a1 = TAU, ry = r) { n = n || max(10, min(90, ceil(sqrt(r) * 4 * abs(a1 - a0) / TAU))); const p = []; for (let i = 0; i <= n; i++) { const a = a0 + (a1 - a0) * i / n; p.push(x + cos(a) * r, y + sin(a) * ry); } return p; }
+const length = p => { let l = 0; for (let i = 0; i + 3 < p.length; i += 2) l += hypot(p[i + 2] - p[i], p[i + 3] - p[i + 1]); return l; };
+function trim(p, a, b) {                                        // the part of a path between fractions a and b of its length
+  const L = length(p), A = a * L, B = b * L, o = []; if (B <= A) return o; let l = 0;
+  for (let i = 0; i + 3 < p.length; i += 2) {
+    const d = hypot(p[i + 2] - p[i], p[i + 3] - p[i + 1]), k0 = clamp((A - l) / (d || 1)), k1 = clamp((B - l) / (d || 1)); 
+    if (l + d >= A && l <= B) { if (!o.length) o.push(lerp(p[i], p[i + 2], k0), lerp(p[i + 1], p[i + 3], k0)); o.push(lerp(p[i], p[i + 2], k1), lerp(p[i + 1], p[i + 3], k1)); }
+    l += d;
+  }
+  return o;
+}
+function along(p, k) { let l = clamp(k) * length(p); for (let i = 0; i + 3 < p.length; i += 2) { const dx = p[i + 2] - p[i], dy = p[i + 3] - p[i + 1], d = hypot(dx, dy); if (l <= d || i + 5 >= p.length) { const q = d ? min(1, l / d) : 0; return [p[i] + dx * q, p[i + 1] + dy * q, atan2(dy, dx)]; } l -= d; } return [p[0], p[1], 0]; }
+function soften(p, n = 2, closed = false) {                     // rounds the corners
+  for (; n > 0; n--) { const o = [], N = p.length / 2; if (!closed) o.push(p[0], p[1]); for (let i = 0; i < (closed ? N : N - 1); i++) { const j = (i + 1) % N, x0 = p[i * 2], y0 = p[i * 2 + 1], x1 = p[j * 2], y1 = p[j * 2 + 1]; if (closed || i > 0) o.push(lerp(x0, x1, 0.25), lerp(y0, y1, 0.25)); if (closed || i < N - 2) o.push(lerp(x0, x1, 0.75), lerp(y0, y1, 0.75)); } if (!closed) o.push(p[p.length - 2], p[p.length - 1]); p = o; }
+  if (closed) p = [...p, p[0], p[1]]; return p;
+}
+function present(withLight = false, wide = 150) {
+  if (!gl) return;
+  gl.bindBuffer(gl.ARRAY_BUFFER, bufL); gl.bufferSubData(gl.ARRAY_BUFFER, 0, LB, 0, ln * LF); gl.bindBuffer(gl.ARRAY_BUFFER, bufT); if (tn) gl.bufferSubData(gl.ARRAY_BUFFER, 0, TB, 0, tn * 6);
+  const lines = (from, n) => { gl.bindVertexArray(vaoL); gl.bindBuffer(gl.ARRAY_BUFFER, bufL); const o = from * LF * 4, st = LF * 4; gl.vertexAttribPointer(0, 4, gl.FLOAT, false, st, o); gl.vertexAttribPointer(1, 2, gl.FLOAT, false, st, o + 16); gl.vertexAttribPointer(2, 4, gl.FLOAT, false, st, o + 24); gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, n); };
+  if (withLight) {                                              // the light the lines throw on what is behind them, small and soft
+    gl.bindFramebuffer(gl.FRAMEBUFFER, lightFB); gl.viewport(0, 0, LW, LH); gl.clearColor(0, 0, 0, 1); gl.clear(gl.COLOR_BUFFER_BIT); gl.enable(gl.BLEND); gl.blendEquation(gl.FUNC_ADD); gl.blendFunc(gl.ONE, gl.ONE);
+    use(progs.line); gl.uniform1f(progs.line.u.wide, wide); if (ln) lines(0, ln); gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+  }
+  gl.viewport(0, 0, canvas.width, canvas.height); gl.disable(gl.BLEND); gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, bakeTex || null); gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, lightTex);
+  gl.bindVertexArray(vaoN); use(progs.bg); gl.drawArrays(gl.TRIANGLES, 0, 3); gl.enable(gl.BLEND);
+  for (const b of batches) {
+    if (b.kind === 'l') { use(progs.line); gl.blendEquation(gl.MAX); gl.blendFunc(gl.ONE, gl.ONE); lines(b.at, b.n); }
+    else { use(progs.tri); gl.blendEquation(gl.FUNC_ADD); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA); gl.bindVertexArray(vaoT); gl.drawArrays(gl.TRIANGLES, b.at, b.n); }
+  }
+}
+
+// ---------------------------------------------------------------- an alphabet made of strokes (pairs of x 0..4, y 0..6)
+const STROKES = { A: '0602204246 0444', B: '00063645443303 0030414233', C: '4130100105163645', D: '00062645412000', E: '40000646 0333', F: '400006 0333', G: '41301001051636454323', H: '0006 4046 0343', I: '2026', J: '4045361605', K: '0006 400346', L: '000646', M: '0600234046', N: '06004640', O: '100105163645413010', P: '06003041423303', Q: '100105163645413010 2446', R: '06003041423303 1346', S: '413010010213334445361605', T: '0040 2026', U: '000516364540', V: '002640', W: '0016233640', X: '0046 4006', Y: '002340 2326', Z: '00400646',
+  0: '100105163645413010', 1: '112026', 2: '01103041420646', 3: '0110304142334445361605 1333', 4: '36300444', 5: '400003334445361605', 6: '4130100105163645443303', 7: '004016', 8: '103041423344453616050413020110 1333', 9: '0516364541301001021343',
+  '.': '2626', ',': '2617', '!': '2024 2626', '?': '01103041422324 2626', "'": '2021', '-': '1333', ':': '2222 2525', '/': '0640', '&': '4611203104051644', '+': '1333 2224', '=': '1232 1434', '(': '30212536', ')': '10212516', '*': '2125 1234 1432', '#': '1016 3036 0242 0444', '%': '0640 0111 3545', '<': '311335', '>': '113315', '"': '1011 3031', '_': '0646', '\u00b0': '1020211110', '$': '413010010213334445361605 2026', '\u2665': '2603011021304143 26'.replace(' ', ''), '@': '342313143443413010010516364 5'.replace(' ', '') };
+const FONT = {}; for (const k in STROKES) { const st = STROKES[k].split(' ').map(s => [...s].map(Number)); let a = 9, b = 0; for (const s of st) for (let i = 0; i < s.length; i += 2) { a = min(a, s[i]); b = max(b, s[i]); } FONT[k] = { st: st.map(s => s.map((v, i) => i % 2 ? v / 6 : (v - a) / 6)), w: (b - a) / 6 }; }
+const letters = s => [...String(s).normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[\u2018\u2019]/g, "'").replace(/[\u201c\u201d]/g, '"').replace(/\u00df/g, 'ss').toUpperCase()];
+const wide = s => { let x = 0; for (const c of letters(s)) x += (FONT[c] ? FONT[c].w : 0.33) + 0.26; return max(0, x - 0.26); };       // width of a text of size 1
+// Strokes of a text as paths; y is the top. align 0 left, 0.5 centre, 1 right.
+function lettering(s, x, y, size, align = 0.5, round = 0) {
+  const out = []; let cx = x - wide(s) * size * align, i = 0;
+  for (const c of letters(s)) { const g = FONT[c]; if (g) for (const st of g.st) { let p = st.map((v, k) => k % 2 ? y + v * size : cx + v * size); if (round && p.length > 4) p = soften(p, round, p[0] === p[p.length - 2] && p[1] === p[p.length - 1] && !!(p.length -= 2)); p.ch = i; out.push(p); } cx += ((g ? g.w : 0.33) + 0.26) * size; i++; }
+  return out;
+}
+function text(s, x, y, size, w, c, a = 1, align = 0.5, g = 12) { for (const p of lettering(s, x, y, size, align)) path(p, w, c, a, g); }
+function wrap(s, most) { const out = ['']; for (const w of String(s).split(/\s+/)) { const l = out[out.length - 1]; if (l && (l + ' ' + w).length > most) out.push(w); else out[out.length - 1] = l ? l + ' ' + w : w; } return out; }
+const fit = (s, size, room) => min(size, room / max(0.5, wide(s)));                 // text size that fits in `room`
+
+// ---------------------------------------------------------------- creatures as line drawings
+// Each returns paths (closed ones have .closed) for a phase p (0..1 is one step), facing right, feet at y = 0, about 1 high.
+const shut = p => { p.closed = true; return p; };
+function leg(hx, hy, fx, fy, a, b, bend) {                     // two bones from hip to foot
+  let d = min(hypot(fx - hx, fy - hy), (a + b) * 0.999), t = atan2(fy - hy, fx - hx), k = Math.acos(clamp((a * a + d * d - b * b) / (2 * a * d || 1), -1, 1)) * bend;
+  return [hx, hy, hx + cos(t + k) * a, hy + sin(t + k) * a, hx + cos(t) * d, hy + sin(t) * d];
+}
+const KINDS = {   // body length, depth, leg length, neck length + angle, head, tail, ears ...
+  horse: { L: 0.95, B: 0.3, G: 0.55, N: 0.48, A: -0.95, D: 0.3, tail: 'hair', ear: 0.09, mane: 1 }, unicorn: { L: 0.95, B: 0.3, G: 0.55, N: 0.48, A: -0.95, D: 0.3, tail: 'hair', ear: 0.08, mane: 1, horn: 1 },
+  deer: { L: 0.72, B: 0.24, G: 0.52, N: 0.4, A: -1.1, D: 0.22, tail: 'stub', ear: 0.1, antlers: 1 }, giraffe: { L: 0.62, B: 0.27, G: 0.6, N: 0.95, A: -1.2, D: 0.22, tail: 'tuft', ear: 0.07, knobs: 1, spots: 1 },
+  elephant: { L: 0.95, B: 0.55, G: 0.42, N: 0.12, A: -0.5, D: 0.36, tail: 'tuft', trunk: 1, stout: 1 }, bear: { L: 0.9, B: 0.42, G: 0.36, N: 0.2, A: -0.35, D: 0.3, tail: 'stub', ear: 0.06, stout: 1, round: 1 },
+  cat: { L: 0.62, B: 0.2, G: 0.28, N: 0.13, A: -0.75, D: 0.2, tail: 'up', ear: 0.1, puff: 1 }, dog: { L: 0.66, B: 0.23, G: 0.36, N: 0.2, A: -0.8, D: 0.27, tail: 'wag', ear: -0.14 },
+  fox: { L: 0.66, B: 0.2, G: 0.3, N: 0.16, A: -0.6, D: 0.28, tail: 'brush', ear: 0.12 }, lion: { L: 0.85, B: 0.29, G: 0.38, N: 0.16, A: -0.75, D: 0.26, tail: 'tuft', ruff: 1 },
+  sheep: { L: 0.62, B: 0.36, G: 0.24, N: 0.1, A: -0.3, D: 0.22, tail: 'stub', ear: -0.09, wool: 1 }, bull: { L: 0.95, B: 0.42, G: 0.38, N: 0.18, A: -0.35, D: 0.3, tail: 'tuft', horns: 1, stout: 1 },
+};
+function beast(kind, p, run = 0, still = 0) {
+  const o = KINDS[kind], out = [], mv = 1 - still, bob = sin(p * TAU * 2) * 0.018 * mv - (run ? abs(sin(p * TAU)) * 0.1 * run : 0), y0 = -o.G + bob, L = o.L, B = o.B, tilt = run ? sin(p * TAU) * 0.07 * run : 0;
+  const hy = y0 + tilt * 0.5, sy = y0 - tilt * 0.5, an = o.A + (run ? 0.25 : 0) + sin(p * TAU * 2) * 0.04 * mv, nx = L * 0.92 + cos(an) * o.N, ny = sy - B * 0.72 + sin(an) * o.N, D = o.D, ha = o.trunk ? 0.5 : an < -0.8 ? 0.42 : 0.3, hx = nx + cos(ha) * D, hy2 = ny + sin(ha) * D;
+  const px = -sin(ha), py = cos(ha), hw = D * (o.round || o.trunk ? 0.42 : 0.3);
+  let body = [0, hy - B * 0.25, 0.03, hy - B * 0.85, 0.16 * L, hy - B, L * 0.5, (hy + sy) / 2 - B * (kind === 'elephant' ? 1.08 : 0.92), L * 0.82, sy - B * 0.95, nx - 0.02, ny - 0.03, nx + cos(ha) * D * 0.4, ny + sin(ha) * D * 0.35 - 0.01, hx - px * hw * 0.35, hy2 - py * hw * 0.35, hx + px * hw * 0.7, hy2 + py * hw * 0.7, nx + cos(ha) * D * 0.35 + px * hw * 1.25, ny + sin(ha) * D * 0.35 + py * hw * 1.25, L * 1.01, sy - B * 0.35, L * 0.9, sy + B * 0.08, L * 0.5, (hy + sy) / 2 + B * (o.stout ? 0.12 : 0), L * 0.18, hy - B * 0.02];
+  if (o.puff) { const cx = L * 1.02, cy = (hy + sy) / 2 - B * 1.12 + sin(p * TAU * 2) * 0.012 * mv, r = 0.135, e = (s, u) => [cx + s * r * 0.98, cy - r * 0.18, cx + s * r * 0.92, cy - r * 1.55, cx + s * r * 0.28, cy - r * 0.98]; out.push(shut(soften([0, hy - B * 0.25, 0.02, hy - B * 0.85, 0.14 * L, hy - B, L * 0.5, (hy + sy) / 2 - B * 0.88, L * 0.84, sy - B * 0.98, L * 1.06, sy - B * 0.7, L * 0.98, sy - B * 0.1, L * 0.86, sy + B * 0.06, L * 0.5, (hy + sy) / 2, L * 0.18, hy - B * 0.02], 2, true)), shut(circle(cx, cy, r, 22, 0, TAU, r * 0.88)), e(-1), e(1), [cx - 0.02, cy + 0.03, cx + 0.02, cy + 0.03, cx, cy + 0.05, cx - 0.02, cy + 0.03], circle(cx - r * 0.42, cy - 0.01, 0.012, 8), circle(cx + r * 0.42, cy - 0.01, 0.012, 8)); for (const s of [-1, 1]) for (const v of [-0.02, 0.03]) out.push([cx + s * r * 0.55, cy + 0.045, cx + s * r * 1.55, cy + 0.04 + v]); }
+  else if (o.wool) { const c = []; for (let i = 0; i < 44; i++) { const a = i / 44 * TAU, r = 1 + 0.07 * abs(sin(a * 5.5)); c.push(L * 0.46 + cos(a) * L * 0.56 * r, y0 - B * 0.45 + sin(a) * B * 0.66 * r); } out.push(shut(c), shut(soften([nx - 0.02, ny - 0.02, hx, hy2 - 0.05, hx + 0.02, hy2 + 0.05, nx + 0.03, ny + 0.16], 2, true))); } else out.push(shut(soften(body, 2, true)));
+  const foot = (hipx, hipy, ph, front) => { const c = (p + ph) % 1, sw = (run ? 0.34 : 0.17) * o.G / 0.5, lift = (run ? 0.2 : 0.1) * o.G / 0.5; const st = 0.55; const u = c < st ? c / st : (c - st) / (1 - st), fx = hipx + (c < st ? lerp(sw, -sw, u) : lerp(-sw, sw, u)) * mv + (front ? 0.02 : -0.01), fy = -(c < st ? 0 : sin(u * Math.PI) * lift) * mv + (run ? min(0, bob + 0.03) : 0); const g = leg(hipx, hipy, fx, fy, o.G * 0.56, o.G * 0.56, front ? -1 : 1); g.push(g[4] + 0.045, g[5]); return g; };
+  const q = run ? [0, 0.12, 0.5, 0.62] : [0, 0.5, 0.25, 0.75];
+  if (o.stout) for (const [x, ph, f] of [[0.12 * L, q[0], 0], [0.24 * L, q[1], 0], [0.76 * L, q[2], 1], [0.9 * L, q[3], 1]]) { const g = foot(x, (f ? sy : hy) + 0.02, ph, f), w = 0.055; out.push([g[0] - w, g[1], g[2] - w, g[3], g[4] - w, g[5], g[4] + w, g[5], g[2] + w, g[3], g[0] + w, g[1]]); }
+  else for (const [x, ph, f] of [[0.1 * L, q[0], 0], [0.17 * L, q[1], 0], [0.8 * L, q[2], 1], [0.88 * L, q[3], 1]]) out.push(foot(x, (f ? sy : hy) - B * 0.12, ph, f));
+  const sw = sin(p * TAU * (o.tail === 'wag' ? 3 : 1)), ty = hy - B * 0.75;
+  out.push(soften({ hair: [0.01, ty, -0.12, ty - 0.02 - run * 0.08, -0.2 - run * 0.14, ty + 0.16 - run * 0.14, -0.17 - run * 0.26, ty + 0.38 - run * 0.3 + sw * 0.04], stub: [0.01, ty, -0.05, ty - 0.05, -0.07, ty + 0.03], tuft: [0.01, ty, -0.09, ty + 0.1, -0.1 + sw * 0.06, ty + 0.32, -0.06 + sw * 0.1, ty + 0.37, -0.14 + sw * 0.1, ty + 0.38, -0.1 + sw * 0.06, ty + 0.32], up: [0.01, ty, -0.12, ty - 0.02, -0.14 + sw * 0.03, ty - 0.24, -0.05 + sw * 0.08, ty - 0.36], wag: [0.01, ty, -0.12 + sw * 0.02, ty - 0.12, -0.12 + sw * 0.07, ty - 0.27], brush: [0.01, ty, -0.16, ty + 0.0 + sw * 0.03, -0.42, ty - 0.1 + sw * 0.06, -0.5, ty - 0.02 + sw * 0.06, -0.34, ty + 0.1 + sw * 0.04, -0.08, ty + 0.1, 0.01, ty + 0.05] }[o.tail], 2));
+  const ex = nx + 0.01, ey = ny - 0.03;
+  if (o.puff) { out.eye = [L * 1.02 + 0.057, (hy + sy) / 2 - B * 1.12 - 0.01]; out.top = [L * 1.02, (hy + sy) / 2 - B * 1.12 - 0.135]; return out; }
+  if (o.ear > 0) for (const d of [0, 0.075]) out.push(o.round ? circle(ex + d, ey - 0.02, o.ear * 0.8, 10, Math.PI, TAU) : [ex + d - 0.03, ey + 0.02, ex + d - 0.02, ey - o.ear, ex + d + 0.035, ey + 0.01]); else if (o.ear < 0) out.push(soften([ex + 0.02, ey + 0.03, ex - 0.06, ey + 0.02, ex - 0.07, ey - o.ear + 0.02, ex + 0.01, ey - o.ear, ex + 0.05, ey + 0.05], 1));
+  if (o.mane) out.push(soften([L * 0.78, sy - B * 0.97, L * 0.86, sy - B * 1.05 - o.N * 0.2, nx - 0.13 - run * 0.05, ny + 0.12, nx - 0.09 - run * 0.05, ny - 0.04, nx + 0.03, ny - 0.03], 2));
+  if (o.horn) out.push([nx + 0.05, ny - 0.01, nx + 0.17, ny - 0.27, nx + 0.1, ny + 0.02]);
+  if (o.antlers) for (const d of [-0.02, 0.05]) out.push([ex + d, ey, ex + d - 0.06, ey - 0.17, ex + d + 0.02, ey - 0.32], [ex + d - 0.035, ey - 0.1, ex + d + 0.06, ey - 0.18], [ex + d - 0.05, ey - 0.18, ex + d - 0.14, ey - 0.28]);
+  if (o.knobs) out.push([ex, ey, ex - 0.02, ey - 0.09], [ex + 0.05, ey, ex + 0.04, ey - 0.09]);
+  if (o.spots) for (const [u, v] of [[0.25, 0.5], [0.5, 0.65], [0.72, 0.45], [0.45, 0.3]]) out.push(shut([L * u - 0.05, y0 - B * v, L * u, y0 - B * v - 0.05, L * u + 0.05, y0 - B * v + 0.01, L * u, y0 - B * v + 0.05]));
+  if (o.horns) out.push(soften([ex - 0.02, ey, ex + 0.02, ey - 0.12, ex + 0.14, ey - 0.14], 1), soften([ex + 0.06, ey + 0.02, ex + 0.12, ey - 0.08, ex + 0.24, ey - 0.08], 1));
+  if (o.ruff) { const c = []; for (let i = 0; i <= 22; i++) { const a = i / 22 * TAU, r = i % 2 ? 0.2 : 0.26; c.push(nx + 0.03 + cos(a) * r, ny + 0.05 + sin(a) * r); } out.push(shut(c)); }
+  if (o.trunk) out.push(soften([hx, hy2 - 0.05, hx + 0.12, hy2 + 0.12, hx + 0.09 + sw * 0.03, hy2 + 0.33, hx + 0.16 + sw * 0.06, hy2 + 0.44, hx + 0.24 + sw * 0.06, hy2 + 0.4], 2), soften([hx - 0.02, hy2 + 0.08, hx + 0.08, hy2 + 0.2, hx + 0.2, hy2 + 0.16], 1), shut(soften([nx - 0.02, ny - 0.02, nx - 0.2, ny - 0.02 + sw * 0.02, nx - 0.24, ny + 0.2, nx - 0.1, ny + 0.32, nx + 0.03, ny + 0.16], 2, true)));
+  const e = [nx + cos(ha) * D * 0.42 + px * hw * 0.3, ny + sin(ha) * D * 0.42 + py * hw * 0.3]; out.eye = e; out.nose = [hx, hy2]; out.top = [nx, ny]; return out;
+}
+function person(p, pose = 'walk') {                             // 1 high
+  const w = pose === 'walk' ? 1 : 0, r = pose === 'run' ? 1 : 0, m = w + r, s = sin(p * TAU), bob = -abs(cos(p * TAU)) * 0.02 * m, hy = -0.46 + bob + (pose === 'sit' ? 0.24 : 0), lean = r * 0.12 + w * 0.02, nx = lean, ny = hy - 0.3, out = [];
+  const step = ph => { const c = (p + ph) % 1, st = 0.55, u = c < st ? c / st : (c - st) / (1 - st), R = r ? 0.27 : 0.17; return c < st ? [lerp(R, -R, u), 0] : [lerp(-R, R, u), -sin(u * Math.PI) * (r ? 0.2 : 0.08)]; };
+  const L = ([x, y], b = -1) => { const g = leg(0, hy, x, y, 0.24, 0.24, b); g.push(g[4] + 0.06, g[5]); return g; };
+  if (m) out.push(L(step(0)), L(step(0.5))); else if (pose === 'sit') out.push([0, hy, 0.2, hy - 0.02, 0.22, 0, 0.28, 0], [0, hy, 0.17, hy + 0.01, 0.17, 0, 0.23, 0]); else if (pose === 'dance') out.push(L([0.1 + s * 0.06, min(0, s * 0.08)]), L([-0.1 + s * 0.06, min(0, -s * 0.08)], 1)); else out.push(L([0.07, 0]), L([-0.05, 0]));
+  out.push([0, hy, nx, ny]); const A = (x, y, b) => leg(nx, ny + 0.03, nx + x, ny + 0.03 + y, 0.16, 0.16, b);
+  if (m) out.push(A(s * (0.17 + r * 0.06), 0.24 - r * 0.08, 1), A(-s * (0.17 + r * 0.06), 0.24 - r * 0.08, 1)); else if (pose === 'wave') out.push(A(0.13 + s * 0.05, -0.24, -1), A(-0.06, 0.28, 1)); else if (pose === 'dance') out.push(A(0.2, -0.12 - s * 0.14, 1), A(-0.2, -0.12 + s * 0.14, -1)); else if (pose === 'point') out.push(A(0.29, -0.1, 1), A(-0.06, 0.28, 1)); else if (pose === 'hold') out.push(A(0.25, 0.06, -1), A(0.23, 0.1, -1)); else if (pose === 'cheer') out.push(A(0.12, -0.26 + s * 0.02, -1), A(-0.12, -0.26 - s * 0.02, 1)); else out.push(A(0.08, 0.27, 1), A(-0.06, 0.28, 1));
+  out.push(shut(circle(nx + lean * 0.3 + 0.01, ny - 0.115, 0.085, 14))); out.hand = out[3].slice(-2); out.head = [nx, ny - 0.2]; return out;
+}
+function bird(p, glide = 0) { const f = sin(p * TAU) * (1 - glide) + glide * 0.35, w = (z, d) => soften([0.02 + d, -0.02, -0.02 + d, -0.2 * f * z, -0.12 + d, -0.42 * f * z + 0.04, -0.3 + d, -0.5 * f * z + 0.12, -0.12 + d, -0.14 * f * z + 0.03, -0.14 + d, 0.02], 2);
+  return [shut(soften([0.36, -0.04, 0.24, -0.1, 0.1, -0.06, -0.12, -0.02, -0.34, -0.03, -0.3, 0.05, -0.08, 0.08, 0.12, 0.05, 0.24, 0], 2, true)), w(1, 0.08), w(0.92, 0.18), [0.34, -0.06, 0.43, -0.03, 0.34, -0.01]]; }
+function swan(p) { const o = bird(p); o[0] = shut(soften([-0.42, 0.0, -0.28, -0.08, 0.05, -0.08, 0.3, -0.07, 0.62, -0.1, 0.72, -0.12, 0.8, -0.08, 0.7, -0.05, 0.4, 0.0, 0.2, 0.07, -0.1, 0.1], 2, true)); o[3] = [0.79, -0.09, 0.87, -0.05, 0.77, -0.05]; return o; }
+function whale(p) { const s = sin(p * TAU) * 0.09, o = [shut(soften([0.98, -0.12, 0.9, -0.3, 0.6, -0.4, 0.2, -0.36, -0.3, -0.2 + s * 0.3, -0.72, -0.12 + s, -0.98, -0.3 + s * 1.8, -1.08, -0.28 + s * 1.8, -0.9, -0.08 + s * 1.3, -1.06, 0.1 + s * 1.8, -0.96, 0.12 + s * 1.8, -0.7, 0.0 + s, -0.2, 0.1 + s * 0.2, 0.4, 0.14, 0.82, 0.08, 0.96, 0], 2, true)), soften([0.98, -0.1, 0.7, -0.06, 0.55, -0.14], 1), soften([0.3, 0.06, 0.16, 0.26 + s, 0.04, 0.28 + s, 0.12, 0.08], 1)]; for (let i = 0; i < 4; i++) o.push(soften([0.84 - i * 0.02, 0.02 + i * 0.025, 0.5, 0.05 + i * 0.022, 0.24 + i * 0.05, 0.05 + i * 0.015], 1)); o.eye = [0.6, -0.17]; return o; }
+function fish(p) { const s = sin(p * TAU) * 0.1; const o = [shut(soften([0.5, 0, 0.3, -0.17, 0, -0.21, -0.3, -0.08 + s * 0.4, -0.55, -0.22 + s, -0.47, 0 + s, -0.55, 0.2 + s, -0.3, 0.08 + s * 0.4, 0, 0.2, 0.3, 0.16], 2, true)), soften([0.12, -0.2, -0.02, -0.32, -0.16, -0.17], 1), soften([0.22, -0.13, 0.15, 0, 0.22, 0.13], 1), soften([0.08, 0.03, -0.06, 0.1, -0.05, 0]) ]; o.eye = [0.35, -0.04]; return o; }
+function rabbit(p) { const j = max(0, sin(p * TAU)) * 0.3, s = cos(p * TAU) * (j > 0 ? 1 : 0), y = -j; const o = [shut(soften([-0.3, y - 0.1, -0.28, y - 0.32, -0.05, y - 0.42, 0.14, y - 0.36, 0.2, y - 0.46, 0.32, y - 0.5, 0.45, y - 0.4, 0.42, y - 0.31, 0.26, y - 0.27, 0.2, y - 0.1, -0.05, y - 0.05], 2, true)), soften([0.24, y - 0.48, 0.12 - s * 0.06, y - 0.7, 0.1 - s * 0.1, y - 0.86, 0.22 - s * 0.05, y - 0.72, 0.3, y - 0.5], 2), soften([0.3, y - 0.49, 0.26 - s * 0.05, y - 0.74, 0.29 - s * 0.08, y - 0.88, 0.36 - s * 0.03, y - 0.72, 0.36, y - 0.48], 2), soften([-0.2, y - 0.12, -0.24 - s * 0.1, y - 0.03 + max(0, s) * 0.08, -0.02 - s * 0.24, y + s * 0.07, 0.04 - s * 0.24, y], 1), [0.16, y - 0.14, 0.2 + s * 0.14, y - s * 0.04, 0.26 + s * 0.14, y - s * 0.04], shut(circle(-0.33, y - 0.18, 0.06, 10))]; o.eye = [0.34, y - 0.42]; return o; }
+function butterfly(p) { const k = 0.35 + 0.65 * abs(sin(p * TAU / 2)), o = [[0, -0.2, 0, 0.18], soften([0, -0.2, 0.05, -0.32, 0.12, -0.36], 1), soften([0, -0.2, -0.05, -0.32, -0.12, -0.36], 1)]; for (const s of [-1, 1]) o.push(shut(soften([0, -0.1, 0.18 * s * k, -0.42, 0.42 * s * k, -0.4, 0.4 * s * k, -0.12, 0.1 * s * k, 0.02], 2, true)), shut(soften([0, 0.02, 0.22 * s * k, 0.02, 0.32 * s * k, 0.22, 0.16 * s * k, 0.36, 0.02 * s * k, 0.12], 2, true))); return o; }
+function ufo(p) { const o = [shut(circle(0, 0, 0.5, 32, 0, TAU, 0.13)), circle(0, -0.06, 0.24, 16, Math.PI, TAU, 0.24), circle(0, 0.03, 0.34, 20, 0.2, Math.PI - 0.2, 0.13)]; o.lamps = [0, 1, 2, 3, 4].map(i => { const a = 0.35 + i * 0.61; return [cos(a) * 0.42, sin(a) * 0.09 + 0.01]; }); return o; }
+function rocket() { return [shut(soften([0, -0.6, 0.14, -0.38, 0.16, -0.05, 0.12, 0.2, -0.12, 0.2, -0.16, -0.05, -0.14, -0.38], 2, true)), shut(circle(0, -0.22, 0.065, 12)), [0.14, 0.02, 0.28, 0.2, 0.27, 0.34, 0.11, 0.2], [-0.14, 0.02, -0.28, 0.2, -0.27, 0.34, -0.11, 0.2], [-0.13, -0.38, 0.13, -0.38]]; }
+const FIG = { person, bird, swan, whale, fish, rabbit, butterfly, ufo, rocket }; for (const k in KINDS) FIG[k] = (p, run, still) => beast(k, p, run, still);
+function sketch(paths, w, c, a = 1, g = 12) { for (const p of paths) path(p, w, c, a, g, p.closed); if (paths.eye) dot(paths.eye[0], paths.eye[1], w * 0.8, c, a, g); }      // use inside at(): widths stay in units
+
+const COLORS = { silver: [0.8, 0.88, 1], blue: [0.45, 0.72, 1], gold: [1, 0.8, 0.45], rose: [1, 0.6, 0.72] }, CSET = params.get('color') || 'silver', PLACE = params.get('place') || 'hill', TURN = num('turn', 1, 0, 20), DENS = num('stars', 1, 0.1, 3);
+const TINTS = [COLORS.silver, COLORS.blue, COLORS.gold, COLORS.rose, [0.6, 1, 0.8]], ink = () => CSET === 'mixed' ? pick(TINTS) : COLORS[CSET] || COLORS.silver, INK = CSET === 'mixed' ? COLORS.silver : COLORS[CSET] || COLORS.silver, WARM = [1, 0.75, 0.4];
+HOT = 0.3;
+const WISH = bag(['HELLO DOWN THERE', 'LOOK UP MORE', 'MAKE A WISH', 'GOOD NIGHT', 'YOU ARE MADE OF THIS', 'PLENTY OF ROOM UP HERE', 'WE CAN SEE YOU TOO', 'STILL SHINING', 'NICE PLANET', 'SLEEP WELL', 'BACK IN 4 BILLION YEARS', 'ALL OF THIS IS FREE', 'YOU ARE DOING FINE', 'NO RUSH', 'WISH RECEIVED', 'MIND THE GAP', 'SMALL IS FINE', 'THIS WAY UP']);
+const msg = () => message(WISH);
+const GROUND = PLACE === 'none' ? 1.2 : 0.86;
+
+// ---------------------------------------------------------------- the stars
+let stars = [];
+const sky = { a: rand(0, TAU), spin: 1, spinTo: 1, dim: 1, dimTo: 1, trail: 0, px: 0.5, py: 0.4, hush: 0, hushTo: 0 };
+const STARC = [[0.8, 0.87, 1], [0.95, 0.95, 1], [1, 0.9, 0.75], [0.68, 0.8, 1], [1, 0.78, 0.62]];
+function sow() {
+  stars = []; const R = hypot(W, H) * 0.72, n = floor(R * R * Math.PI / 1400 * DENS); for (let i = 0; i < min(4600, n); i++) { const m = Math.random() ** 5; stars.push({ r: sqrt(Math.random()) * R, a: rand(0, TAU), m: 0.27 + m * 0.73, s: 0.5 + m * 1.9, c: pick(STARC), f: rand(0.6, 3.5), p: rand(0, TAU), ox: 0, oy: 0, vx: 0, vy: 0, x: 0, y: 0, k: 1 }); }
+  for (let i = 0; i < n * 0.35 && stars.length < 6400; i++) { const u = rand(-R, R), v = (Math.random() + Math.random() + Math.random() - 1.5) * 190; stars.push({ r: hypot(u, v + 90), a: atan2(v + 90, u), m: rand(0.1, 0.3), s: rand(0.35, 0.7), c: pick(STARC), f: 1, p: rand(0, TAU), ox: 0, oy: 0, vx: 0, vy: 0, x: 0, y: 0, k: 1 }); }
+}
+function turnSky(dt) {
+  const e = 1 - Math.exp(-dt * 1.4); sky.spin += (sky.spinTo - sky.spin) * e; sky.dim += (sky.dimTo - sky.dim) * (1 - Math.exp(-dt * 2.4)); sky.hush += (sky.hushTo - sky.hush) * e; sky.a += dt * 0.00175 * TURN * sky.spin;
+  const cx = W * sky.px, cy = H * sky.py, T = world.t, low = H * (GROUND + 0.02);
+  for (const s of stars) {
+    if (s.ox || s.oy || s.vx || s.vy) { if (!s.held) { s.vx += -s.ox * 5 * dt; s.vy += -s.oy * 5 * dt; } const d = 1 - 2.6 * dt; s.vx *= d; s.vy *= d; s.ox += s.vx * dt; s.oy += s.vy * dt; if (abs(s.ox) + abs(s.oy) + abs(s.vx) + abs(s.vy) < 0.05) s.ox = s.oy = s.vx = s.vy = 0; }
+    const q = s.a + sky.a; s.x = cx + cos(q) * s.r + s.ox; s.y = cy + sin(q) * s.r + s.oy; if (s.x < -9 || s.x > W + 9 || s.y < -9 || s.y > low) continue;
+    const a = s.m * (0.78 + 0.22 * sin(T * s.f + s.p)) * sky.dim * s.k * smooth(low, low - 170, s.y) * (1 - 0.45 * sky.hush); if (a < 0.02) continue;
+    if (sky.trail > 0.02 && s.m > 0.3) { const L = sky.trail * 0.42, n = 7; let ox = s.x, oy = s.y; for (let i = 1; i <= n; i++) { const g = q - L * i / n, x = cx + cos(g) * s.r, y = cy + sin(g) * s.r; if (y < low) line(ox, oy, x, y, s.s * 1.1, s.c, a * (1 - i / (n + 1)) * 0.85, 2.5); ox = x; oy = y; } }
+    dot(s.x, s.y, s.s * 0.62, s.c, a, s.m > 0.6 ? 16 * s.m : 3); if (s.m > 0.82) { const l = 9 * s.m * (0.8 + 0.3 * sin(T * s.f * 1.7)); line(s.x - l, s.y, s.x + l, s.y, 0.5, s.c, a * 0.45, 3); line(s.x, s.y - l, s.x, s.y + l, 0.5, s.c, a * 0.45, 3); }
+  }
+}
+const push = (x, y, R, v, dx = 0, dy = 0) => { for (const s of stars) { const d = hypot(s.x - x, s.y - y); if (d < R) { const k = (1 - d / R) * v; s.vx += (d ? (s.x - x) / d : 0) * k + dx * (1 - d / R); s.vy += (d ? (s.y - y) / d : 0) * k + dy * (1 - d / R); } } };
+
+// ---------------------------------------------------------------- figures made of stars
+const glint = (x, y, r, c, a) => { dot(x, y, r, c, a, 10 + r * 5); };
+// paths: from FIG or OBJ. k 0..1: joins the stars up. Every few points of a path is a star; loose stars start where the sky put them.
+function figure(paths, x, y, sx, sy, rot, c, k = 1, a = 1, bright = 1) {
+  const cr = cos(rot), sr = sin(rot); let id = 0;
+  for (const p of paths) {
+    const n = p.length / 2, stride = p.stars || (n > 30 ? 4 : n > 14 ? 3 : n > 7 ? 2 : 1), nodes = []; for (let i = 0; i < n; i += stride) nodes.push(i); if (!p.closed && nodes[nodes.length - 1] !== n - 1) nodes.push(n - 1);
+    const at_ = i => { const u = p[i * 2] * sx, v = p[i * 2 + 1] * sy; return [x + u * cr - v * sr, y + u * sr + v * cr]; }, P = nodes.map(i => { const q = at_(i), h = hash(id + i * 3.7 + 1.3), g = hash(id * 1.7 + i * 5.1 + 0.7); id++; const m = 1 - smooth(0, 0.7, k); return [q[0] + (h - 0.5) * 130 * m, q[1] + (g - 0.5) * 130 * m, h]; });
+    const L = P.length, seg = p.closed ? L : L - 1, ln_ = clamp((k - 0.35) / 0.65);
+    for (let i = 0; i < seg; i++) { const A = P[i], B = P[(i + 1) % L], u = clamp(ln_ * (1.6) - hash(i + id) * 0.6); if (u > 0) line(A[0], A[1], lerp(A[0], B[0], u), lerp(A[1], B[1], u), 1.5 * bright, c, 0.5 * a, 7); }
+    for (const q of P) glint(q[0], q[1], (0.9 + q[2] * q[2] * 1.7) * bright, c, a * smooth(0, 0.3, k) * (0.8 + 0.2 * sin(world.t * 3 + q[2] * 40)));
+  }
+  if (paths.eye && k > 0.6) { const u = paths.eye[0] * sx, v = paths.eye[1] * sy; glint(x + u * cr - v * sr, y + u * sr + v * cr, 1.8 * bright, c, a); }
+}
+const one = p => { p.stars = 1; return p; };                  // a star on every corner
+const beastly = (kind, p, x, y, s, dir, c, k = 1, a = 1, rot = 0, ...m) => { const f = FIG[kind](p, ...m); figure(f, x - (KINDS[kind] ? KINDS[kind].L * 0.5 * s * dir : 0), y, s * dir, s, rot, c, k, a); return f; };
+const caption = (s, x, y, c, a, size = 21) => { const n = wrap(s, 30); n.forEach((r, i) => text(r, x, y + i * size * 1.6, size, 1.3, c, a * 0.85, 0.5, 6)); };
+const written = (rows, x, y, size) => rows.flatMap((r, i) => lettering(r, x, y + i * size * 1.6, size));
+const O = (...p) => p, OBJ = {
+  teapot: { n: ['THE GREATER TEAPOT', 'THE BIG KETTLE'], p: () => [shut([-0.35, 0.3, -0.45, 0, -0.28, -0.28, 0.28, -0.28, 0.45, 0, 0.35, 0.3]), [0.44, 0.0, 0.62, -0.05, 0.78, -0.32], [-0.42, -0.12, -0.7, -0.14, -0.68, 0.14, -0.44, 0.12], [-0.28, -0.28, 0, -0.42, 0.28, -0.28], [0, -0.42, 0, -0.52]] },
+  sock: { n: ['THE OTHER SOCK', 'THE UNMATCHED SOCK'], p: () => [shut([-0.2, -0.6, 0.16, -0.6, 0.16, 0.02, 0.5, 0.2, 0.52, 0.42, 0.2, 0.48, -0.2, 0.3]), [-0.2, -0.44, 0.16, -0.44], [0.3, 0.12, 0.24, 0.48]] },
+  cart: { n: ['THE SQUEAKY SHOPPING CART', 'THE LESSER CART'], p: () => [[-0.65, -0.5, -0.45, -0.46, -0.24, 0.16, 0.42, 0.16], [-0.44, -0.4, 0.6, -0.34, 0.45, 0.02, -0.3, 0.02], [-0.1, -0.39, -0.02, 0.02], [0.25, -0.36, 0.2, 0.02], shut(circle(-0.16, 0.32, 0.08, 8)), shut(circle(0.36, 0.32, 0.08, 8))] },
+  dipper: { n: ['THE BIG DIPPER', 'THE CHIP, THE SALSA AND THE BIG DIPPER'], p: () => [O(-0.95, -0.35, -0.55, -0.3, -0.25, -0.12, 0.1, 0.0, 0.18, 0.34, 0.68, 0.36, 0.78, -0.04, 0.1, 0.0)] },
+  bicycle: { n: ['BICYCLUS MAJOR', 'THE BORROWED BICYCLE'], p: r => [shut(circle(-0.45, 0.2, 0.28, 10, r, r + TAU)), shut(circle(0.45, 0.2, 0.28, 10, r, r + TAU)), [-0.45, 0.2, -0.18, -0.22, 0.28, -0.22, 0, 0.2, -0.45, 0.2], [-0.18, -0.22, 0, 0.2], [0.45, 0.2, 0.26, -0.36, 0.42, -0.42], [-0.3, -0.3, -0.1, -0.3]] },
+  umbrella: { n: ['THE FORGOTTEN UMBRELLA', 'UMBRA MINOR'], p: () => [shut([-0.6, 0, -0.48, -0.34, 0, -0.56, 0.48, -0.34, 0.6, 0, 0.3, -0.1, 0, 0, -0.3, -0.1]), [0, -0.56, 0, 0.5, 0.1, 0.6, 0.2, 0.48]] },
+  glasses: { n: ['THE READING GLASSES (ON YOUR HEAD)', 'THE SPECTACLES'], p: () => [shut(circle(-0.36, 0, 0.27, 12)), shut(circle(0.36, 0, 0.27, 12)), [-0.1, -0.06, 0, -0.12, 0.1, -0.06], [-0.62, -0.06, -0.88, -0.22], [0.62, -0.06, 0.88, -0.22]] },
+  key: { n: ['THE KEY YOU WERE LOOKING FOR', 'CLAVIS MINOR'], p: () => [shut(circle(-0.5, 0, 0.24, 9)), [-0.26, 0, 0.7, 0, 0.7, 0.22], [0.5, 0, 0.5, 0.17]] },
+  duck: { n: ['THE RUBBER DUCK', 'ANAS SQUEAKUS'], p: () => [shut([-0.62, -0.12, -0.3, 0.0, 0.08, -0.06, 0.04, -0.36, 0.24, -0.54, 0.44, -0.4, 0.42, -0.14, 0.44, 0.16, 0.1, 0.36, -0.36, 0.32]), [0.44, -0.4, 0.66, -0.3, 0.44, -0.24], [-0.3, 0.1, -0.02, 0.18, 0.12, 0.04]] },
+  chair: { n: ['THE FOLDING CHAIR', 'THE CHAIR WITH THE CLOTHES ON IT'], p: () => [[-0.3, -0.6, -0.24, 0.0, -0.34, 0.5], [0.3, 0.5, 0.26, 0.0, -0.24, 0.0], [-0.27, -0.28, -0.02, -0.34], [-0.3, -0.6, -0.04, -0.66, 0.0, -0.06, 0.26, 0]] },
+  snail: { n: ['THE COMET (SLOW)', 'THE EXPRESS SNAIL'], p: () => [[-0.75, 0.34, 0.45, 0.34, 0.66, 0.1, 0.62, -0.1, 0.42, 0.02, 0.3, 0.22], [0.36, 0.2, 0.3, -0.24, -0.04, -0.42, -0.4, -0.2, -0.42, 0.14, -0.1, 0.24, 0.1, 0.06, 0, -0.14, -0.18, -0.06], [0.6, -0.1, 0.56, -0.32], [0.65, -0.08, 0.72, -0.3]] },
+  sandwich: { n: ['THE MIDNIGHT SANDWICH', 'THE HALF-EATEN SANDWICH'], p: () => [shut([-0.6, -0.1, 0, -0.45, 0.6, -0.1]), [-0.62, -0.02, -0.4, 0.08, -0.2, -0.02, 0, 0.08, 0.2, -0.02, 0.4, 0.08, 0.62, -0.02], shut([-0.6, 0.14, 0.6, 0.14, 0.52, 0.32, -0.52, 0.32])] },
+};
+const BEASTS = { cat: ['FELIS IGNORANS', 'THE CAT WHO HEARD YOU', 'THE CAT, DELIBERATELY'], dog: ['CANIS WHOSAGOOD', 'THE VERY GOOD DOG'], bear: ['URSA MAJOR', 'URSA PRETTY MAJOR'], horse: ['THE SMALL PONY (LARGE)', 'EQUUS'], elephant: ['THE ELEPHANT NOBODY MENTIONS'], giraffe: ['THE GIRAFFE, MOSTLY NECK'], fox: ['VULPECULA', 'THE FOX WITH A PLAN'], lion: ['LEO', 'LEO, MONDAY MORNING'], deer: ['THE STAG, LATE FOR SOMETHING'], sheep: ['SHEEP NUMBER 4,016', 'THE LAST SHEEP YOU COUNTED'], bull: ['TAURUS', 'TAURUS, IN A CHINA SHOP'], rabbit: ['LEPUS', 'THE RABBIT THAT WAS JUST HERE'] };
+const spot = (m = 260) => [rand(min(m + 40, W * 0.45), max(W - m - 40, W * 0.55)), H * rand(0.3, 0.46)];
+
+// ---------------------------------------------------------------- shooting stars and sparks
+let streaks = [], bits = [];
+const shoot = (x, y, a, v = 900, len = 190, c = [0.9, 0.95, 1], life = 0.9) => streaks.push({ x, y, vx: cos(a) * v, vy: sin(a) * v, len, c, t: 0, life });
+const spark = (x, y, n, v, c = INK, life = 1, g = 0) => { for (let i = 0; i < n; i++) { const a = rand(0, TAU), q = rand(0.2, 1) * v; bits.push({ x, y, vx: cos(a) * q, vy: sin(a) * q, c, t: 0, life: life * rand(0.5, 1.2), g, r: rand(0.6, 1.6) }); } };
+function drawBits(dt) {
+  streaks = streaks.filter(s => (s.t += dt) < s.life); for (const s of streaks) { s.x += s.vx * dt; s.y += s.vy * dt; const k = sin(s.t / s.life * Math.PI), v = hypot(s.vx, s.vy), l = s.len * min(1, s.t * 4), n = 5; for (let i = 0; i < n; i++) line(s.x - s.vx / v * l * i / n, s.y - s.vy / v * l * i / n, s.x - s.vx / v * l * (i + 1) / n, s.y - s.vy / v * l * (i + 1) / n, 2.4 * (1 - i / n), s.c, k * (1 - i / n), 10 * (1 - i / n) + 2); dot(s.x, s.y, 1.8, [1, 1, 1], k, 22); if (chance(0.5)) bits.push({ x: s.x, y: s.y, vx: s.vx * 0.05 + rand(-10, 10), vy: s.vy * 0.05 + rand(-10, 10), c: s.c, t: 0, life: rand(0.3, 0.8), g: 20, r: 0.7 }); }
+  bits = bits.filter(b => (b.t += dt) < b.life); for (const b of bits) { b.vy += b.g * dt; b.x += b.vx * dt; b.y += b.vy * dt; dot(b.x, b.y, b.r, b.c, 1 - b.t / b.life, 7); }
+}
+
+// ---------------------------------------------------------------- the ground, and two who like it up here
+let hills = [], trees = [];
+const cam = { x: 0, side: 1, look: -1.1, lookTo: -1.1, pose: 'stand', dog: 'sit', dogX: 0, dogTo: 0, say: '', sayT: 0, t: 0, away: 0 };
+const EARTH = [[0.03, 0.046, 0.088], [0.019, 0.029, 0.058], [0.006, 0.009, 0.02]];
+const ridge = (l, x) => { const u = x / 1000 + l.o; return H * l.y - (PLACE === 'desert' ? abs(sin(u * l.f)) ** 1.4 * l.h * 1.1 : (sin(u * l.f) * 0.5 + sin(u * l.f * 2.3 + 1) * 0.25 + sin(u * l.f * 5.1) * 0.07 + 0.5) * l.h); };
+function plant() {
+  hills = [{ y: 0.915, h: 75, f: 3.1, o: rand(0, 9) }, { y: 0.95, h: 55, f: 4.3, o: rand(0, 9) }, { y: 0.985, h: 40, f: 2.2, o: rand(0, 9) }]; trees = []; cam.side = chance(0.5) ? 1 : -1; cam.x = W * (cam.side > 0 ? 0.2 : 0.8);
+  const near = hills[2]; near.o = 0; for (let i = 0; i < 40; i++) { near.o = i * 0.17; if (ridge(near, cam.x) < H * near.y - near.h * 0.75) break; }
+  hills.forEach((l, j) => { const n = PLACE === 'pines' ? [70, 46, 20][j] : PLACE === 'desert' ? [0, 3, 2][j] : [14, 9, 4][j]; for (let i = 0; i < n * W / 1600; i++) { const x = rand(0, W); if (j === 2 && abs(x - cam.x) < 290) continue; trees.push({ x, j, h: rand(26, 60) * [0.6, 1, 1.7][j] * (PLACE === 'pines' ? 1.35 : 1), k: rand(0.24, 0.34) }); } });
+}
+function dark(p, c) { fill(p, c); }
+function bar(x0, y0, x1, y1, w, c) { const a = atan2(y1 - y0, x1 - x0), nx = -sin(a) * w, ny = cos(a) * w; tri(x0 + nx, y0 + ny, x1 + nx, y1 + ny, x1 - nx, y1 - ny, c); tri(x0 + nx, y0 + ny, x1 - nx, y1 - ny, x0 - nx, y0 - ny, c); }
+function shade(f, x, y, s, dir, c, w) { at(x, y, s * dir, s, 0, () => { for (const q of f) { if (q.closed) fill(q, c); for (let i = 0; i + 3 < q.length; i += 2) bar(q[i], q[i + 1], q[i + 2], q[i + 3], w, c); } }); }
+function glowRim(f, x, y, s, d, w = 9.5) { at(x, y, s * d, s, 0, () => { for (const q of f) path(q, w, [0.2, 0.17, 0.2], 0.55, 2, q.closed); }); }
+function drawGround(dt) {
+  if (PLACE === 'none') return;
+  hills.forEach((l, j) => {
+    const c = EARTH[j]; for (const t of trees) if (t.j === j) { const y = ridge(l, t.x) + 3, h = t.h; if (PLACE === 'desert') { bar(t.x, y, t.x, y - h * 1.2, h * 0.09, c); bar(t.x - h * 0.3, y - h * 0.5, t.x, y - h * 0.42, h * 0.06, c); bar(t.x - h * 0.3, y - h * 0.86, t.x - h * 0.3, y - h * 0.46, h * 0.06, c); bar(t.x, y - h * 0.62, t.x + h * 0.28, y - h * 0.68, h * 0.06, c); bar(t.x + h * 0.28, y - h * 0.98, t.x + h * 0.28, y - h * 0.62, h * 0.06, c); } else for (let i = 0; i < 4; i++) { const a = y - h * (0.08 + i * 0.21), w = h * t.k * (1 - i * 0.2); tri(t.x - w, a, t.x + w, a, t.x, a - h * 0.38, c); } }
+    let px = 0, py = ridge(l, 0); for (let x = 20; x < W + 20; x += 20) { const y = ridge(l, x); fill([px, py, x, y, x, H + 5, px, H + 5], c); if (j < 2 || PLACE === 'desert') line(px, py, x, y, 1, [0.09, 0.13, 0.22], 0.5, 3); px = x; py = y; }
+  });
+  // the stargazer, the telescope, the lamp and the dog
+  cam.t += dt; if (cam.sayT > 0) cam.sayT -= dt; cam.look += (cam.lookTo - cam.look) * (1 - Math.exp(-dt * 1.6)); const l = hills[2], g = x => ridge(l, x) + 2, x = cam.x, d = cam.side, c = [0.001, 0.0015, 0.004], y = g(x), s = 120, rim = [0.3, 0.4, 0.62];
+  dot(x - d * 150, g(x - d * 150) - 8, 2, [0.9, 0.45, 0.14], 0.42, 230); const ty = y - 82, tx = x + d * 56, ca = cos(cam.look) * d, sa = sin(cam.look); for (const o of [-16, 0, 16]) bar(tx, ty + 6, tx + o, g(tx + o), 1.6, c); bar(tx - ca * 26, ty - sa * 26, tx + ca * 44, ty + sa * 44, 6.5, c); bar(tx + ca * 40, ty + sa * 40, tx + ca * 50, ty + sa * 50, 8.5, c); line(tx - ca * 26 + sa * 6, ty - sa * 26 - abs(ca) * 6, tx + ca * 48 + sa * 6, ty + sa * 48 - abs(ca) * 6, 0.8, rim, 0.7, 3);
+  if (!cam.away) { const f = person(cam.t * 0.9 % 1, cam.pose); glowRim(f, x, y, s, d); shade(f, x, y, s, d, c, 0.034); }
+  cam.dogX += clamp(cam.dogTo - cam.dogX, -150 * dt, 150 * dt); const dogs = (f, X, Y, D) => { glowRim(f, X, Y, 76, D, 7.5); shade(f, X, Y, 76, D, c, 0.04); }, mv = abs(cam.dogTo - cam.dogX) > 2, dx = x - d * 84 + cam.dogX, dy = g(dx), dd = mv ? Math.sign(cam.dogTo - cam.dogX) : d; if (mv) dogs(beast('dog', cam.t * 1.7 % 1, 1), dx - dd * 26, dy, dd); else dogs(beast('dog', cam.dog === 'sit' ? cam.t * 0.3 % 1 : cam.t * 1.2 % 1, 0, 1), dx - dd * 26, dy, dd);
+  const lx = x - d * 158, ly = g(lx), fl = 0.8 + 0.12 * wob(cam.t * 5); bar(lx - 6, ly, lx + 6, ly, 2, c); dot(lx, ly - 10, 4, WARM, fl, 46); line(lx - 5, ly - 18, lx + 5, ly - 18, 1.4, [0.2, 0.16, 0.1], 1, 2);
+  if (cam.sayT > 0 && cam.say) text(cam.say, x + d * 8, y - s - 44, 19, 1.4, WARM, inout(cam.sayT, 99, 0.4) * 0.9, 0.5, 6);
+}
+const watch = (x, y) => { cam.lookTo = clamp(atan2(y - H * 0.9, abs(x - cam.x) * ((x - cam.x) * cam.side > 0 ? 1 : 0.1) + 40), -1.5, -0.25); };
+const speak = (s, T = 2.4) => { cam.say = s; cam.sayT = T; };
+
+// ---------------------------------------------------------------- events
+function* chart() {                // a new constellation, with its proper name
+  const name = pick(Object.keys(OBJ)), o = OBJ[name], c = ink(), s = min(320, W * 0.24), [x, y] = spot(s), cap = pick(o.n); sky.hushTo = 1; watch(x, y); let t0 = 0; const put = (p, k, a = 1, dx = 0, dy = 0, r = 0, q = 1) => figure(p, x + dx, y + dy, s * q, s * q, r, c, k, a), P = o.p(0), label = a => caption(cap, x, y + s * 0.72, c, a);
+  yield* over(3.6, k => put(P, k)); yield* over(3.4, (k, t) => { put(P, 1); label(smooth(0, 0.8, t)); });
+  const hold = (T, fn) => over(T, (k, t, dt) => { fn(k, t, dt); label(1 - smooth(0.7, 1, k)); });
+  if (name === 'teapot') yield* hold(5, (k, t) => { const r = 0.5 * inout(t, 5, 1.2); put(P, 1, 1, 0, 0, r); if (r > 0.4) { const a = r, px = x + (0.78 * cos(a) + 0.32 * sin(a)) * s, py = y + (0.78 * sin(a) - 0.32 * cos(a)) * s; for (let i = 0; i < 3; i++) bits.push({ x: px, y: py, vx: rand(30, 60), vy: rand(0, 40), c, t: 0, life: 1.7, g: 260, r: rand(0.7, 1.7) }); } });
+  else if (name === 'bicycle') { let v = 0, dx = 0; yield* hold(7, (k, t, dt) => { v += dt * 90; dx += v * dt; put(o.p(dx / s / 0.28), 1, 1, dx); }); }
+  else if (name === 'cart') { let dx = 0; yield* hold(7, (k, t, dt) => { dx += (60 + 60 * t) * dt; put(P, 1, 1, dx, sin(t * 30) * 1.5, sin(dx / 40) * 0.05); if (t > 1 && t < 3) text('SQUEAK', x + dx, y - s * 0.75, 18, 1.2, c, 0.8); }); }
+  else if (name === 'umbrella') yield* hold(6.5, (k, t) => { put(P, 1, 1, 60 * sin(t * 1.4) * k, -t * t * 11, sin(t * 1.4) * 0.35); });
+  else if (name === 'glasses') yield* hold(5, (k, t) => { const w = t > 1 && t < 1.25 || t > 2.6 && t < 2.8; at(x, y, 1, 1, 0, () => figure(P, 0, 0, s, s * (w ? 0.08 : 1), 0, c, 1)); });
+  else if (name === 'key') yield* hold(5, (k, t) => { put(P, 1, 1, smooth(0.5, 1.4, t) * 70, 0, 0); if (t > 1.6) { const u = smooth(1.6, 2.4, t); path(circle(x + s * 0.98, y + 10, 40 * u, 24), 1.4, c, 0.6 * (1 - k)); if (t > 2.4 && t < 2.5) push(x + s, y, 260, 160); } });
+  else if (name === 'duck') yield* hold(7, (k, t) => { put(P, 1, 1, t * t * 14, sin(t * 3) * 9, sin(t * 3 + 1) * 0.07); for (let j = 0; j < 3; j++) { const q = []; for (let i = 0; i <= 14; i++) q.push(x + t * t * 14 - s * 0.9 + i / 14 * s * 1.8, y + s * (0.42 + j * 0.09) + sin(i + t * 3 + j) * 6); path(q, 1, c, 0.35 * inout(t, 7), 5); } if (t > 2 && t < 3) text('SQUEAK', x + t * t * 14 + s * 0.8, y - s * 0.5, 20, 1.3, c, 0.9); });
+  else if (name === 'snail') yield* hold(8, (k, t) => { put(P, 1, 1, t * 9 + sin(t * 4) * 2, 0, 0); if (t > 3) caption('GIVE IT A MOMENT', x, y - s * 0.75, c, smooth(3, 4, t) * (1 - smooth(6.6, 7.4, t)), 18); });
+  else if (name === 'sock') yield* hold(6, (k, t) => { put(P, 1, 1, sin(t * 2) * 46 * smooth(0, 2, t), t * t * 22, sin(t * 2) * 0.3); });
+  else if (name === 'dipper') yield* hold(6, (k, t) => { const r = -0.55 * inout(t, 6, 1.4); put(P, 1, 1, 0, 0, r); if (r < -0.4) for (let i = 0; i < 2; i++) bits.push({ x: x + 0.1 * s * cos(r), y: y + 0.1 * s * sin(r), vx: rand(-60, -20), vy: rand(0, 30), c, t: 0, life: 1.6, g: 240, r: rand(0.7, 1.6) }); });
+  else if (name === 'sandwich') { let q = P; yield* hold(6, (k, t) => { const n = floor(clamp((t - 0.8) / 1.1, 0, 3)); q = n < 3 ? P.map(p => { const o = p.map((v, i) => i % 2 ? v : min(v, 0.62 - n * 0.38)); o.closed = p.closed; return o; }) : []; if (q.length) put(q, 1); if (t > 0.8 && t < 4 && (t - 0.8) % 1.1 < 0.5) text('CRUNCH', x + s * 0.8 - n * 100, y - s * 0.6, 20, 1.3, c); }); }
+  else yield* hold(3, () => put(P, 1));
+  if (['key', 'glasses', 'chair', 'dipper', 'teapot'].includes(name)) yield* over(2, k => put(P, 1 - k * 0.8, 1 - k)); sky.hushTo = 0; yield* wait(1);
+}
+function* wander() {               // an animal gets up and leaves
+  const kind = pick(Object.keys(BEASTS)), c = ink(), big = { giraffe: 300, elephant: 330, rabbit: 330, cat: 360, dog: 350, fox: 350, sheep: 340 }[kind] || 320, s = min(big, W * 0.26), dir = pick([-1, 1]), x0 = W * (0.5 - dir * rand(0.02, 0.2)), y = H * 0.58, cap = pick(BEASTS[kind]); sky.hushTo = 1; watch(x0, y - s); let x = x0, t = 0; const hop = kind === 'rabbit', draw = (p, k, still, run = 0) => hop ? figure(rabbit(still ? 0.75 : p), x, y, s * dir, s, 0, c, k) : beastly(kind, p, x, y, s, dir, c, k, 1, 0, run, still);
+  yield* over(3.6, k => draw(0, k, 1)); yield* over(3.4, (k, t) => { draw(0, 1, 1); caption(cap, x, y + 40, c, smooth(0, 0.6, t)); });
+  const trick = pick(['stretch', 'look', 'none']); if (trick === 'stretch') yield* over(2, (k, t) => { const q = sin(k * Math.PI); figure(hop ? rabbit(0.75) : FIG[kind](0, 0, 1), x - (hop ? 0 : KINDS[kind].L * 0.5 * s * dir) - q * 20 * dir, y, s * dir * (1 + q * 0.16), s * (1 - q * 0.12), 0, c, 1); caption(cap, x, y + 40, c, 1 - k); }); if (chance(0.4)) speak(pick(['...OH', 'IT MOVED', 'HUH']), 3);
+  const run = !hop && chance(0.35) ? 1 : 0, v = hop ? 210 : run ? 330 : 120; while (dir > 0 ? x < W + s * 1.2 : x > -s * 1.2) { const dt = yield; t += dt; x += dir * v * (hop ? max(0.1, sin((t * 1.1 % 1) * TAU)) * 1.6 : 1) * min(1, t) * dt; watch(x, y - s); draw(t * (hop ? 1.1 : run ? 1.6 : 0.85) % 1, 1, 0, run); if (chance(0.04)) spark(x - dir * s * 0.4, y - 10, 2, 30, c, 1, 20); }
+  sky.hushTo = 0; cam.lookTo = -1.1; yield* wait(1.5);
+}
+function* hunt() {                 // the hunter and the bear, and then the bear and the hunter
+  const c = ink(), c2 = ink(), y = H * 0.55, s = 230, prey = pick(['bear', 'bull', 'lion']); sky.hushTo = 1; const club = f => [[f.hand[0], f.hand[1], f.hand[0] + 0.2, f.hand[1] - 0.3]]; const man = (p, x, dir, pose = 'run', k = 1) => { const f = person(p, pose); f.push(...club(f)); figure(f, x, y, s * dir, s, 0, c, k); };
+  yield* over(2.6, k => { man(0, W * 0.3, 1, 'stand', k); beastly(prey, 0, W * 0.52, y, s, 1, c2, k, 1, 0, 0, 1); }); yield* over(1.4, k => { man(0, W * 0.3, 1, 'point'); beastly(prey, 0, W * 0.52, y, s, 1, c2, 1, 1, 0, 0, 1); });
+  let t = 0, a = W * 0.3, b = W * 0.52; while (b < W + 260 || a < W + 200) { const dt = yield; t += dt; a += 300 * min(1, t) * dt; b += 330 * min(1, t) * dt; man(t * 1.6 % 1, a, 1); beastly(prey, t * 1.4 % 1, b, y, s, 1, c2, 1, 1, 0, 1); } yield* wait(1.3);
+  t = 0; a = W + 130; b = W + 480; while (b > -280) { const dt = yield; t += dt; a -= 420 * dt; b -= 400 * dt; man(t * 2.2 % 1, a, -1); beastly(prey, t * 1.7 % 1, b, y, s, -1, c2, 1, 1, 0, 1); if (a > 0 && a < W) text('AAAH', a, y - s - 60, 24, 1.6, c, 0.9); } speak('CLASSIC', 2.6); sky.hushTo = 0; yield* wait(1.5);
+}
+function* wish() {                 // the stars have something to say
+  const s = msg(), c = ink(), rows = wrap(s, 15), size = min(...rows.map(r => fit(r, 110, W * 0.72)), H * 0.4 / rows.length / 1.6), P = written(rows, W / 2, H * 0.4 - rows.length * size * 0.8, size); P.forEach(p => p.stars = 1); sky.hushTo = 1; watch(W / 2, H * 0.4); yield* over(3.8, k => figure(P, 0, 0, 1, 1, 0, c, k, 1, 1.35)); yield* over(6, () => figure(P, 0, 0, 1, 1, 0, c, 1, 1, 1.35));
+  if (chance(0.4)) { for (const p of P) for (let i = 0; i < p.length; i += 2) shoot(p[i], p[i + 1], Math.PI / 2 + rand(-0.25, 0.25), rand(260, 700), 60, c, rand(0.7, 1.5)); yield* wait(1.6); } else yield* over(3, k => figure(P, 0, 0, 1, 1, 0, c, 1 - k * 0.8, 1 - k, 1.35)); sky.hushTo = 0;
+}
+function* meteor() {               // one goes by
+  const n = randi(1, 3); for (let i = 0; i < n; i++) { const x = rand(W * 0.2, W * 0.9), a = rand(2.4, 2.8) * (chance(0.5) ? 1 : 1); shoot(x, rand(H * 0.05, H * 0.3), chance(0.5) ? a : Math.PI - a, rand(800, 1200), 230); if (!i) { cam.pose = 'point'; speak(pick(['OOH', 'THERE!', 'DID YOU SEE THAT', 'MAKE A WISH'])); } yield* wait(rand(0.8, 2)); } yield* wait(1.4); cam.pose = 'stand';
+}
+function* shower() {               // a lot go by
+  const a = pick([2.5, 0.64]), T = 15; cam.pose = 'cheer'; speak('WOW', 4); let n = 0; yield* over(T, (k, t, dt) => { n += dt * 7 * sin(k * Math.PI); while (n > 1) { n--; shoot(rand(-W * 0.1, W * 1.1), rand(-20, H * 0.45), a + rand(-0.05, 0.05), rand(700, 1300), rand(80, 260), pick(STARC), rand(0.5, 1.1)); } }); cam.pose = 'stand'; yield* wait(1);
+}
+function* leviathan() {            // a very large whale swims through
+  const c = ink(), dir = pick([-1, 1]), s = min(430, W * 0.3), y0 = H * 0.36, T = 27; sky.hushTo = 0.7; speak(pick(['SHH', '...', 'WE NEED A BIGGER HILL']), 3); yield* over(T, (k, t, dt) => { const u = -s * 1.3 + k * (W + s * 2.6), x = dir > 0 ? u : W - u, y = y0 + sin(t * 0.45) * 46, r = cos(t * 0.45) * 0.1 * dir; watch(x, y); figure(whale(t * 0.28 % 1), x, y, s * dir, s, r, c, 1, 1, 1.3); push(x + dir * s * 0.7, y, s * 0.9, 34 * dt * 6); if (t % 9 > 7.6 && t % 9 < 8.6) for (let i = 0; i < 2; i++) bits.push({ x: x + dir * s * 0.55, y: y - s * 0.35, vx: rand(-40, 40), vy: rand(-190, -110), c, t: 0, life: 1.6, g: 170, r: rand(0.7, 1.7) }); }); sky.hushTo = 0; cam.lookTo = -1.1;
+}
+function moon(x, y, r, a, side = 1) { const p = [], q = []; for (let i = 0; i <= 40; i++) { const g = -Math.PI / 2 + i / 40 * Math.PI; p.push(x + cos(g) * r * side, y + sin(g) * r); q.push(x + cos(g) * r * 0.55 * side, y + sin(g) * r); } for (let i = 0; i < 40; i++) fill([p[i * 2], p[i * 2 + 1], p[i * 2 + 2], p[i * 2 + 3], q[i * 2 + 2], q[i * 2 + 3], q[i * 2], q[i * 2 + 1]], [0.93, 0.9, 0.78], a); path(p, 1.6, [1, 0.97, 0.85], a, 60); path(q, 1.2, [1, 0.97, 0.85], a, 14); for (const [u, v, z] of [[0.8, -0.2, 6], [0.76, 0.35, 4], [0.86, 0.12, 4]]) if (a > 0.98) fill(circle(x + side * r * u, y + r * v, z, 12), [0.8, 0.77, 0.66]); }
+function* angler() {               // somebody fishing from the moon
+  const c = ink(), x = W * rand(0.35, 0.65), y = H * 0.3, r = 120; sky.hushTo = 0.5; const catch_ = pick(['fish', 'star', 'sock', 'fish']); let ly = 0; yield* over(19, (k, t) => { const a = inout(t, 19, 1.8); moon(x, y, r, a, -1); FADE = a; const sx = x - 44, sy = y + r * 0.62; const f = person(0, 'sit'); figure([...f.slice(0, 3), ...f.slice(3)], sx + 34, sy + 26, 105, 105, 0, c, smooth(0.8, 3, t)); const rx = sx + 66, ry = sy - 40, tx = rx + 95, bite = smooth(9.5, 10, t) - smooth(10, 10.4, t) * 0.4, tyy = ry - 60 + bite * 26 + sin(t * 1.3) * 3; if (t > 3) { line(rx, ry, tx, tyy, 1.8, c, 1, 8); ly = 40 + 270 * smooth(3.4, 6.5, t) - 260 * smooth(10.6, 14, t) + (t > 9.5 && t < 10.6 ? sin(t * 40) * 8 : 0); line(tx, tyy, tx, tyy + ly, 0.7, c, 0.6, 3); if (t < 9.5) dot(tx, tyy + ly, 2.4, WARM, 1, 14); else { const yy = tyy + ly + 34; if (catch_ === 'fish') figure(fish(t * 2.4 % 1), tx, yy + 14, 60, 60, -1.4, WARM, 1); else if (catch_ === 'sock') figure(OBJ.sock.p(), tx, yy + 6, 60, 60, 0, WARM, 1); else { glint(tx, yy, 5, WARM, 1); for (let i = 0; i < 4; i++) line(tx + cos(i * 0.785) * 18, yy + sin(i * 0.785) * 18, tx - cos(i * 0.785) * 18, yy - sin(i * 0.785) * 18, 0.8, WARM, 0.7, 6); } } } if (t > 14.2 && t < 17) text(catch_ === 'sock' ? 'NOT AGAIN' : pick(['GOT ONE']), sx - 60, sy - 110, 20, 1.4, c); FADE = 1; }); sky.hushTo = 0;
+}
+function* cow() {                  // hey diddle diddle
+  const c = ink(), x = W * rand(0.4, 0.6), y = H * 0.4, r = 95, T = 12; yield* over(T, (k, t) => { const a = inout(t, T, 1.6); moon(x, y, r, a); const u = clamp((t - 3) / 5), X = x + (u - 0.5) * 1000, Y = y + 130 - sin(u * Math.PI) * 330; if (t > 2 && u < 1) beastly('bull', t * 0.9 % 1, X, Y, 170, 1, c, 1, smooth(2, 3, t) * (1 - smooth(0.9, 1, u)), (u - 0.5) * 0.8, 1); if (u > 0.35 && u < 0.7) text('MOO', X + 130, Y - 180, 22, 1.5, c); if (t > 8.4 && t < 10.6) caption('SHE DOES THIS EVERY NIGHT', x, y + 150, c, inout(t - 8.4, 2.2, 0.4)); });
+}
+function* satellite() {            // passing through
+  const dir = pick([-1, 1]), y0 = H * rand(0.2, 0.4), hasCat = chance(0.55), c = ink(), s = 300, cx = W * 0.55, cy = H * 0.6; if (hasCat) { sky.hushTo = 0.7; yield* over(3, k => beastly('cat', 0, cx, cy, s, -dir, c, k, 1, 0, 0, 1)); } let hit = 0, vx = 0, vy = 0, X = 0, Y = 0, rot = 0;
+  yield* over(16, (k, t, dt) => { if (!hit) { const u = -60 + t * (W + 120) / 14; X = dir > 0 ? u : W - u; Y = y0 + t * 9; } else { vy += 60 * dt; X += vx * dt; Y += vy * dt; rot += 7 * dt; } watch(X, Y); at(X, Y, 1, 1, rot + 0.3, () => { line(-20, 0, -7, 0, 6, [0.4, 0.55, 0.8], 0.7, 5); line(7, 0, 20, 0, 6, [0.4, 0.55, 0.8], 0.7, 5); dot(0, 0, 3.6, [0.9, 0.9, 1], 0.9, 8); }); if (floor(t * 1.4) % 2) dot(X, Y - 5, 2, [1, 0.25, 0.2], 1, 22); if (hasCat) { const gx = cx - dir * 0.5 * s, near = (X - (cx - dir * 40)) * dir > -20 && !hit && t > 2; const fall = smooth(12.6, 15.6, t); if (near) { hit = 1; vx = dir * 230; vy = -240; spark(X, Y, 14, 130, c); speak('BAD KITTY', 3); } beastly('cat', hit ? 0 : t * 0.4 % 1, cx, cy, s, -dir, c, 1 - fall * 0.8, 1 - fall, 0, 0, 1); if (!hit && t > 1) { const p = 1 - clamp(abs(X - cx) / 260); if (p > 0) figure([[0, 0, -dir * 0.1, -0.5 * p, 0.0, -0.95 * p]], cx - dir * 70, cy - 120, s * 0.6, s * 0.6, 0, c, 1); } } }); sky.hushTo = 0;
+}
+function* sneeze() {               // bless you
+  const c = ink(), dir = pick([-1, 1]), x = dir > 0 ? W * 0.24 : W * 0.76, y = H * 0.4, s = 250; sky.hushTo = 0.6; const face = (o, e) => [one([-0.4, 0.6, -0.42, 0.1, -0.36, -0.4, 0, -0.62, 0.3, -0.5, 0.38, -0.2, 0.34, -0.1, 0.56, 0.12, 0.36, 0.2, 0.36, 0.26, ...(o > 0.1 ? [0.2, 0.3, 0.32, 0.3 + o * 0.22] : [0.34, 0.32]), 0.32, 0.44, 0.1, 0.56, 0.06, 0.75]), e ? [0.12, -0.1, 0.26, -0.1] : circle(0.2, -0.1, 0.035, 8), [0.08, -0.26, 0.3, -0.24 - o * 0.08]]; const F = (o, e, dx = 0, r = 0, k = 1) => figure(face(o, e), x + dx * dir, y, s * dir, s, r * dir, c, k, 1, 1.2);
+  yield* over(3.2, k => F(0, 0, 0, 0, k)); yield* over(1.4, () => F(0, 0)); for (const [w, d] of [['AH...', 1], ['AAH...', 1.2], ['AAAH...', 1.5]]) yield* over(d, (k, t) => { const q = sin(k * Math.PI); F(0.6 * q, 1, -34 * q, -0.14 * q); text(w, x - dir * 20, y - s * 0.95, 28, 1.8, c, 0.9); });
+  for (const q of stars) { const dx = (q.x - x) * dir, dy = q.y - y; if (dx > 0) { const d = hypot(dx, dy), k = 900 * Math.exp(-d / 900) * rand(0.6, 1.2); q.vx += dx / d * k * dir; q.vy += dy / d * k; } } yield* over(1.2, (k, t) => { F(1 - k, 1, 40 * (1 - k), 0.12 * (1 - k)); text('CHOO!', x + dir * s * 1.2, y - 60, 60 + k * 20, 3, c, 1 - k * k); for (let i = 0; i < 4; i++) if (k < 0.4) bits.push({ x: x + dir * s * 0.45, y: y + s * 0.3, vx: dir * rand(300, 900), vy: rand(-200, 200), c, t: 0, life: rand(0.6, 1.2), g: 0, r: rand(0.6, 1.6) }); });
+  speak('BLESS YOU', 3); yield* over(2.8, k => F(0, 0)); yield* over(1.4, (k, t) => { F(0, 0); text('THANKS', x + dir * s, y - 40, 22, 1.5, c, inout(t, 1.4, 0.3)); }); yield* over(2, k => F(0, 0, 0, 0, 1 - k)); sky.hushTo = 0;
+}
+function* dots() {                 // join the dots
+  const c = ink(), name = pick(['duck', 'snail', 'teapot', 'sock', 'umbrella']), p = OBJ[name].p()[name === 'snail' ? 1 : 0], s = min(330, W * 0.26), [x, y] = spot(s), n = p.length / 2, wrong = { duck: 'OBVIOUSLY A HORSE', snail: 'OBVIOUSLY A CINNAMON ROLL', teapot: 'OBVIOUSLY A HAT', sock: 'OBVIOUSLY ITALY', umbrella: 'OBVIOUSLY A JELLYFISH' }[name], P = i => [x + p[(i % n) * 2] * s, y + p[(i % n) * 2 + 1] * s]; sky.hushTo = 0.8; watch(x, y); const last = p.closed ? n : n - 1;
+  const show = (m, a = 1) => { for (let i = 0; i < n; i++) { const [u, v] = P(i); glint(u, v, 2.4, c, a); if (m < last + 0.5) text(String(i + 1), u + 16, v - 22, 13, 1, c, 0.7 * a, 0, 4); } for (let i = 0; i < min(last, m); i++) { const A = P(i), B = P(i + 1), k = min(1, m - i); line(A[0], A[1], lerp(A[0], B[0], k), lerp(A[1], B[1], k), 1.7, c, 0.75 * a, 9); } };
+  yield* over(2, k => show(0, k)); yield* over(last * 0.55, k => show(k * last)); yield* over(1.6, () => show(last + 1)); yield* over(4.4, (k, t) => { show(last + 1); caption(wrong, x, y + s * 0.75, c, inout(t, 4.4, 0.6)); if (t > 2 && !cam.sayT) speak('...NO', 2); }); yield* over(1.5, k => show(last + 1, 1 - k)); sky.hushTo = 0;
+}
+function* sweeper() {              // somebody has to keep it tidy up there
+  const c = ink(), s = 220, y = H * 0.55, dir = pick([-1, 1]); let x = dir > 0 ? -60 : W + 60, t = 0; const held = [], stop = dir > 0 ? W * 0.72 : W * 0.28; const man = (p, X, pose) => { const f = person(p, pose), b = sin(t * 5) * 0.09; f.push([0.2, -0.62, 0.42 + b, -0.06], [0.34 + b, 0.02, 0.42 + b, -0.08, 0.54 + b, 0.02]); figure(f, X, y, s * dir, s, 0, c, 1); };
+  while ((stop - x) * dir > 0) { const dt = yield; t += dt; x += dir * 118 * dt; man(t * 0.8 % 1, x, 'walk'); for (const q of stars) if (!q.held && (q.x - x) * dir > 40 && (q.x - x) * dir < 130 && abs(q.y - y + 100) < 330 && q.m > 0.2) { q.held = 1; held.push(q); q.h = [rand(40, 150), Math.random() ** 2]; } for (const q of held) { const tx = x + dir * q.h[0], ty = y - q.h[1] * 80 * (1 - abs(q.h[0] - 95) / 60) * min(1, held.length / 60); q.vx += ((tx - q.x) * 10 - q.vx * 3) * dt * 3; q.vy += ((ty - q.y) * 10 - q.vy * 3) * dt * 3; } }
+  yield* over(2.6, (k, tt, dt) => { t += dt * 0.1; man(0, x, 'stand'); caption('THERE.', x, y - s - 70, c, inout(tt, 2.6, 0.4)); for (const q of held) { q.vx *= 0.9; q.vy *= 0.9; } }); for (const q of held) { q.held = 0; q.vx += rand(-500, 500); q.vy += rand(-600, 100); } yield* over(2.4, (k, tt) => { man(0, x, 'cheer'); if (tt > 0.6) caption('OH, COME ON', x, y - s - 80, c, 1 - smooth(0.8, 1, k)); }); t = 0; while (x > -90 && x < W + 90) { const dt = yield; t += dt; x += dir * 130 * dt; man(t * 0.9 % 1, x, 'walk'); }
+}
+function* dance() {                // the twins finally get some room
+  const n = pick([2, 2, 5]), cs = Array.from({ length: n }, ink), s = 210, y = H * 0.55, T = 15; sky.hushTo = 0.7; yield* over(T, (k, t) => { const b = t * 1.05, kk = smooth(0, 3, t), a = 1 - smooth(T - 1.6, T, t); for (let i = 0; i < n; i++) { const u = n === 2 ? (i ? 1 : -1) * (130 + 40 * sin(b * 1.5)) : (i - 2) * 190, x = W / 2 + u + (n === 2 ? sin(b * 0.8) * 180 : 0); figure(person((b + i * (n === 2 ? 0.5 : 0)) % 1, t < 3 ? 'stand' : 'dance'), x, y - abs(sin(b * TAU)) * 18 * kk, s * (i % 2 ? -1 : 1), s, 0, cs[i], kk, a); } if (chance(0.1)) spark(W / 2 + rand(-300, 300), y, 2, 40, INK, 1.2, -20); }); sky.hushTo = 0;
+}
+function* dropped() {              // one comes loose
+  if (PLACE === 'none') { yield* meteor(); return; } const cand = stars.filter(q => q.m > 0.5 && q.y < H * 0.5 && q.y > 60 && q.x > W * 0.3 && q.x < W * 0.7), q = pick(cand.length ? cand : stars); let x = q.x, y = q.y; const x0 = x, y0 = y; watch(x, y); q.k = 0; yield* over(2.2, (k, t) => { const w = sin(t * 26) * 4 * k; glint(x0 + w, y0, 2.6, WARM, 1); }); const land = cam.x + cam.side * 210, gy = ridge(hills[2], land) - 6; yield* over(1.7, k => { x = lerp(x0, land, k); y = lerp(y0, gy, k * k); glint(x, y, 3, WARM, 1); if (chance(0.6)) spark(x, y, 1, 20, WARM, 0.7); }); spark(land, gy, 14, 120, WARM, 0.8, 200); yield* over(0.8, k => { y = gy - abs(sin(k * TAU)) * 26 * (1 - k); glint(land, y, 3, WARM, 1); }); speak('OH', 1.6);
+  cam.away = 1; const c = [0.001, 0.0015, 0.004], man = (X, p, pose, d) => { glowRim(person(p, pose), X, ridge(hills[2], X) + 2, 120, d); shade(person(p, pose), X, ridge(hills[2], X) + 2, 120, d, c, 0.034); }, S = cam.side; let X = cam.x, t = 0; world.front.push(0); const goal = land - S * 26; cam.dogTo = (goal - S * 40 - (cam.x - S * 84));
+  const show = fn => { world.gaze = fn; }; while ((goal - X) * S > 0) { const dt = yield; t += dt; X += S * 90 * dt; const p = t % 1, XX = X; show(() => man(XX, p, 'walk', S)); glint(land, gy, 3 + 0.4 * sin(t * 6), WARM, 1); } yield* over(1.1, () => { show(() => man(X, 0, 'hold', S)); glint(X + S * 34, ridge(hills[2], X) - 78, 3, WARM, 1); });
+  yield* over(1.1, (k, tt) => { show(() => man(X, 0.1, 'hold', S)); const a = k * TAU * 2; glint(X + cos(a) * 34, ridge(hills[2], X) - 84 + sin(a) * 34, 3, WARM, 1); }); const sx = X, sy = ridge(hills[2], X) - 90; yield* over(1.8, k => { show(() => man(X, 0.2, 'cheer', S)); const e = smooth(0, 1, k); glint(lerp(sx, q.x, e), lerp(sy, q.y, sqrt(e)), 3 - k, WARM, 1); }); q.k = 1; spark(q.x, q.y, 10, 70, WARM); path(circle(q.x, q.y, 20), 1, WARM, 1); t = 0;
+  cam.dogTo = 0; while ((X - cam.x) * S > 0) { const dt = yield; t += dt; X -= S * 90 * dt; const p = t % 1, XX = X; show(() => man(XX, p, 'walk', -S)); } world.gaze = null; cam.away = 0;
+}
+function* lanterns() {             // paper lanterns, somewhere over the hill
+  const n = randi(14, 26), x0 = W * rand(0.35, 0.8), Ls = Array.from({ length: n }, (_, i) => ({ x: x0 + rand(-170, 170), t0: rand(0, 11), v: rand(26, 44), s: rand(0.7, 1.35), p: rand(0, 9) })); yield* over(32, (k, t) => { for (const l of Ls) { const u = t - l.t0; if (u < 0) continue; const y = H * 0.9 - u * l.v, x = l.x + u * 9 + sin(u * 0.6 + l.p) * 26, a = smooth(0, 2, u) * (1 - smooth(17, 21, u)) * (0.85 + 0.15 * sin(t * 7 + l.p)), s = 11 * l.s * (1 - u * 0.018); if (a > 0) { fill([x - s, y - s * 1.3, x + s, y - s * 1.3, x + s * 0.75, y + s, x - s * 0.75, y + s], [0.95, 0.5, 0.16], a * 0.7); dot(x, y + s * 0.4, s * 0.4, [1, 0.75, 0.35], a, 46 * l.s); } } });
+}
+function* trails() {               // what the camera sees if you leave it open
+  speak(pick(['HOLD STILL...', 'LONG EXPOSURE']), 3); sky.spinTo = 34 / max(0.2, TURN); yield* over(15, (k, t) => { sky.trail = smooth(0, 5, t) * (1 - smooth(12, 15, t)); if (t > 11) sky.spinTo = 1; }); sky.trail = 0;
+}
+function* clockface() {            // the time, in stars
+  const c = ink(), n = clock().text, size = fit(n, 170, W * 0.6), P = lettering(n, W / 2, H * 0.3, size); P.forEach(p => p.stars = 1); sky.hushTo = 1; yield* over(3, k => figure(P, 0, 0, 1, 1, 0, c, k, 1, 1.5)); yield* over(6, () => figure(P, 0, 0, 1, 1, 0, c, 1, 1, 1.5)); yield* over(2.4, k => figure(P, 0, 0, 1, 1, 0, c, 1 - k, 1 - k, 1.5)); sky.hushTo = 0;
+}
+function* scope() {                // through the telescope
+  const x = W * (cam.side > 0 ? 0.62 : 0.38), y = H * 0.4, R = min(250, H * 0.27), what = pick(['saturn', 'jupiter', 'eye', 'neighbor', 'cheese']), c = ink(); watch(x, y); speak('LET ME SEE...', 3); const rim = [0.3, 0.38, 0.55], D = [0.004, 0.006, 0.014], say = { saturn: 'LOVELY. NEEDS A RING', jupiter: 'BIG', eye: 'IT BLINKED', neighbor: 'HE HAS ONE TOO', cheese: 'I KNEW IT' }[what]; let said = 0; const tx = cam.x + cam.side * 80, ty = H * 0.86; sky.hushTo = 0.5;
+  yield* over(15, (k, t) => { const o = back(t / 0.8) * (1 - smooth(14.2, 15, t)); if (o <= 0.01) return; const r = R * o; world.front.push(() => { line(tx, ty, x - cam.side * r * 0.9, y + r * 0.44, 0.8, rim, 0.35, 3); line(tx, ty, x - cam.side * r * 0.2, y + r, 0.8, rim, 0.35, 3); fill(circle(x, y, r, 60), D); for (let i = 0; i < 16; i++) dot(x + (hash(i) - 0.5) * r * 1.4, y + (hash(i + 50) - 0.5) * r * 1.4, 0.8, STARC[i % 5], 0.6, 3);
+    const wx = x + sin(t * 0.7) * 10, wy = y + cos(t * 0.9) * 8, foc = smooth(2.6, 1.0, t), g = 14 + foc * 40, a = 1 - foc * 0.5; if (what === 'saturn') { path(circle(wx, wy, r * 0.3), 2.2, [1, 0.85, 0.55], a, g); for (let i = -2; i <= 2; i++) path(circle(wx, wy + i * r * 0.09, r * 0.3 * sqrt(1 - (i * 0.3) ** 2), 30, 0.2, Math.PI - 0.2, r * 0.05), 1.2, [1, 0.8, 0.5], a * 0.6, 6); for (const q of [1.5, 1.7, 2.05]) at(wx, wy, 1, 1, -0.3, () => path(circle(0, 0, r * 0.3 * q, 50, -0.42, Math.PI + 0.42, r * 0.09 * q), 1.8, [0.9, 0.8, 0.65], a, 8)); } else if (what === 'jupiter') { path(circle(wx, wy, r * 0.42), 2.2, [1, 0.8, 0.6], a, g); for (let i = -3; i <= 3; i++) { const h = i * r * 0.11, w = sqrt((r * 0.42) ** 2 - h * h), p = []; for (let j = 0; j <= 20; j++) p.push(wx - w + j / 10 * w, wy + h + sin(j * 1.3 + i + t) * 2.5); path(p, i % 2 ? 2.2 : 1.2, [1, 0.65, 0.42], a * 0.8, 6); } path(circle(wx + r * 0.16, wy + r * 0.15, r * 0.085, 16, 0, TAU, r * 0.05), 2, [1, 0.35, 0.25], a, 10); for (const m of [1, 2, 3]) dot(wx + cos(t * 0.5 + m * 2) * r * (0.45 + m * 0.12), wy, 2.5, [0.9, 0.9, 1], a, 8); }
+    else if (what === 'eye') { const op = t > 7 && t < 7.25 || t > 9 && t < 9.2 ? 0.06 : smooth(1.6, 2.6, t), e = []; for (let i = 0; i <= 40; i++) { const q = i / 40 * TAU; e.push(wx + cos(q) * r * 0.62, wy + sin(q) * abs(sin(q)) * r * 0.36 * op); } path(e, 2.4, c, a, g); if (op > 0.5) { const lx = sin(t * 1.3) * r * 0.1; path(circle(wx + lx, wy, r * 0.2), 2, [0.4, 0.9, 0.7], a, 12); dot(wx + lx, wy, r * 0.07, [0.4, 0.9, 0.7], 0.8, 8); } } else if (what === 'neighbor') { const f = person(t * 0.8 % 1, t > 6 ? 'wave' : 'stand'); path(circle(wx + 20, wy + r * 1.1, r * 0.85, 40, Math.PI * 1.1, Math.PI * 1.9), 2.4, [0.55, 0.9, 0.7], a, g); at(wx + 20, wy + r * 0.26, r * 0.6, r * 0.6, 0, () => sketch(f, 2, [0.55, 0.9, 0.7], a, 10)); if (t < 6) { line(wx - 34, wy + r * 0.0, wx + 4, wy + r * 0.07, 7, [0.35, 0.6, 0.5], a, 8); line(wx - 14, wy + r * 0.04, wx - 22, wy + r * 0.28, 2, [0.35, 0.6, 0.5], a, 6); } } else { path([wx - r * 0.45, wy + r * 0.2, wx + r * 0.45, wy + r * 0.2, wx + r * 0.45, wy - r * 0.06, wx - r * 0.45, wy + r * 0.0, wx - r * 0.45, wy + r * 0.2], 2.4, [1, 0.82, 0.35], a, g); path([wx - r * 0.45, wy, wx + r * 0.2, wy - r * 0.32, wx + r * 0.45, wy - r * 0.06], 2.4, [1, 0.82, 0.35], a, g); for (const [u, v, z] of [[-0.22, 0.1, 0.05], [0.12, 0.07, 0.07], [0.32, 0.12, 0.03], [0.1, -0.16, 0.04]]) path(circle(wx + u * r, wy + v * r, z * r, 14), 1.8, [1, 0.75, 0.3], a, 6); }
+    path(circle(x, y, r, 70), 5, rim, 1, 14); path(circle(x, y, r + 9, 70), 1.4, rim, 0.6, 5); }); if (t > 4 && !said) { said = 1; speak(say, 4); } if (what === 'neighbor' && t > 7) cam.pose = 'wave'; }); cam.pose = 'stand'; sky.hushTo = 0;
+}
+function* archer() {               // a good shot, technically
+  const c = ink(), c2 = ink(), s = 260, x = W * 0.24, y = H * 0.56, tx = W * 0.8, ty = H * 0.42, tgt = pick(['moon', 'apple', 'balloon']); sky.hushTo = 0.8; let ax = null; const cen = (pull, k = 1) => { const f = beast('horse', 0, 0, 1), L = KINDS.horse.L; f.splice(1 + 4 + 1); const top = f[0]; const b = [L * 0.86, -0.86, L * 0.9, -1.3]; const g = [f[0].filter((v, i) => true), ...f.slice(1)]; const body = shut([0, -0.62, 0.15, -0.86, L * 0.5, -0.82, L * 0.82, -0.84, L * 0.96, -0.62, L * 0.86, -0.52, L * 0.4, -0.52]); figure([body, ...f.slice(1), b, shut(circle(L * 0.92, -1.42, 0.09, 8)), [L * 0.89, -1.22, L * 1.35, -1.24], [L * 0.89, -1.22, L * (1.12 - pull * 0.2), -1.12, L * (1.18 - pull * 0.28), -1.24], [L * 1.28, -1.6, L * 1.38, -1.4, L * 1.4, -1.24, L * 1.38, -1.08, L * 1.28, -0.88], [L * 1.28, -1.6, L * (1.28 - pull * 0.3), -1.24, L * 1.28, -0.88]], x - s * 0.4, y, s, s, 0, c, k); };
+  const T = (k = 1, a = 1) => { if (tgt === 'moon') moon(tx, ty, 70 , a); else if (tgt === 'apple') { beastly('sheep', 0, tx, ty + 230, 190, -1, c2, k, a, 0, 0, 1); figure([shut(circle(0, 0, 0.5, 8)), [0, -0.5, 0.15, -0.8]], tx - 80, ty + 50, 40, 40, 0, WARM, k, a); } else figure([shut(circle(0, 0, 0.5, 12, 0, TAU, 0.6)), [0, 0.6, 0.08, 1, -0.05, 1.5]], tx, ty, 130, 130, 0, c2, k, a); };
+  yield* over(3.4, k => { cen(0, k); T(k, min(1, k * 1.2)); }); yield* over(1.8, k => { cen(smooth(0, 1, k)); T(); }); const sx = x + s * 0.9, sy = y - s * 1.24, hx = tgt === 'moon' ? tx + 20 : tgt === 'apple' ? tx - 80 : tx, hy = tgt === 'apple' ? ty + 50 : ty; yield* over(1.15, k => { cen(0); T(); const f = u => [lerp(sx, hx, u), lerp(sy, hy, u) - sin(u * Math.PI) * 90], a = f(k), b = f(max(0, k - 0.06)); line(a[0], a[1], b[0], b[1], 2.4, WARM, 1, 16); if (chance(0.5)) spark(b[0], b[1], 1, 15, WARM, 0.6); });
+  if (tgt === 'balloon') { spark(tx, ty, 40, 260, c2, 1.1, 60); push(tx, ty, 300, 220); yield* over(2.6, (k, t) => { cen(0); if (t < 1) text('POP', tx, ty - 20, 70, 3, c2, 1 - t); }); } else yield* over(3.4, (k, t) => { cen(0); T(); line(hx, hy, hx - 60, hy - 34, 2.2, WARM, 1, 10); if (t > 0.8) text(tgt === 'moon' ? 'OW' : 'BAA?', tx + (tgt === 'moon' ? 0 : -120), ty - 130, 30, 1.8, tgt === 'moon' ? WARM : c2, inout(t - 0.8, 2.4, 0.3)); });
+  yield* over(2, k => { cen(0, 1 - k * 0.8); if (tgt !== 'balloon') T(1 - k * 0.8, 1 - k); }); sky.hushTo = 0;
+}
+function* snack() {                // stars taste of popcorn, apparently
+  const kind = pick(['rabbit', 'giraffe', 'sheep', 'elephant', 'horse']), c = ink(), s = kind === 'giraffe' ? 260 : 300, dir = pick([-1, 1]), y = H * 0.6; let x = dir > 0 ? -160 : W + 160, t = 0, eat = 0, n = 0; sky.hushTo = 0.4; const food = Array.from({ length: 6 }, (_, i) => ({ x: W * (dir > 0 ? 0.22 + i * 0.13 : 0.78 - i * 0.13), k: 1 }));
+  while (x > -300 && x < W + 300) { const dt = yield; t += dt; const f = kind === 'rabbit' ? rabbit(eat > 0 ? 0.75 : t * 0.9 % 1) : beast(kind, t * 0.8 % 1, 0, eat > 0 ? 1 : 0), off = kind === 'rabbit' ? 0 : KINDS[kind].L * 0.5, m = f.nose || [0.45, -0.38], mx = x + (m[0] - off) * s * dir, my = y + m[1] * s; const g = food.find(q => q.k > 0); for (const q of food) if (q.k > 0) glint(q.x, my, 5 * q.k, WARM, 1); if (eat > 0) { eat -= dt; if (g && abs(g.x - mx) < 60) { g.k = 0; spark(g.x, my, 8, 60, WARM, 0.7); } text('NOM', mx + dir * 40, my - 60 + sin(t * 20) * 3, 20, 1.4, c); } else { x += dir * 110 * dt; if (g && (g.x - mx) * dir < 6) { eat = 0.9; n++; } } figure(f, x - off * s * dir, y, s * dir, s, 0, c, 1); if (n === 6 && eat <= 0 && t % 9 < 0.04) speak('HEY', 2); }
+  sky.hushTo = 0;
+}
+// rare
+function* draco() {                // Draco, awake
+  const c = CSET === 'mixed' ? [1, 0.6, 0.4] : INK, N = 34, dir = pick([-1, 1]), P = u => [W * (0.5 + dir * 0.7 * sin(u * 0.38 - 1.75)), H * (0.36 + 0.17 * sin(u * 1.05) + 0.05 * sin(u * 2.2))], T = 24; let br = 0; sky.hushTo = 0.7; speak('THAT ONE IS NOT ON THE CHART', 4);
+  yield* over(T, (k, t, dt) => { const a = inout(t, T, 0.8, 1), u = t * 0.62; let last = null; for (let i = 0; i <= N; i++) { const q = u - i * 0.062, [x, y] = P(q), [x2, y2] = P(q + 0.01), an = atan2(y2 - y, x2 - x), f = i / N, r = 34 * (f < 0.12 ? 0.6 + f * 4 : 1.1 * (1 - f) + 0.03), A = [x - sin(an) * r, y + cos(an) * r], B = [x + sin(an) * r, y - cos(an) * r]; glint(A[0], A[1], 1 + hash(i) * 1.5, c, a); glint(B[0], B[1], 1 + hash(i + 9) * 1.5, c, a); if (last) { line(last[0][0], last[0][1], A[0], A[1], 1.6, c, 0.55 * a, 8); line(last[1][0], last[1][1], B[0], B[1], 1.6, c, 0.55 * a, 8); if (i % 2) line(last[0][0], last[0][1], B[0], B[1], 1, c, 0.3 * a, 5); } last = [A, B]; if (i === 9 || i === 22) { const w = sin(t * 4 + i) * 16; line(x, y + r, x + w, y + r + 44, 1.6, c, 0.6 * a, 8); glint(x + w, y + r + 44, 2, c, a); } if (i === 8) for (const s of [-1, 1]) { const fl = sin(t * 3.4) * 0.5 + 0.35, wx = x - cos(an) * 90, wy = y - s * 0 - 170 * fl * (s > 0 ? 1 : 0.8); path([x, y, x + 30 * s - cos(an) * 40, y - 120 * fl, wx - 60 * s, wy, x - cos(an) * 70, y], 1.4, c, 0.5 * a, 7); glint(wx - 60 * s, wy, 2, c, a); glint(x + 30 * s - cos(an) * 40, y - 120 * fl, 2, c, a); } }
+    const [x, y] = P(u), [x2, y2] = P(u + 0.03), an = atan2(y2 - y, x2 - x), fl = cos(an) < 0 ? -1 : 1; const h = [[-0.3, -0.45, 0.2, -0.75, 0.7, -0.35, 1.5, -0.35, 1.6, -0.05, 0.8, 0.05, 1.35, 0.2, 1.2, 0.42, 0.3, 0.6, -0.3, 0.45], [0.2, -0.75, -0.6, -1.4], [0.35, -0.6, -0.1, -1.3]]; h[0].stars = 1; h.eye = [0.55, -0.25]; figure(h, x, y, 52, 52 * fl, an, c, 1, a); watch(x, y); br -= dt; if (br < -4 && x > W * 0.2 && x < W * 0.8) br = 1.2; if (br > 0 && chance(0.55)) shoot(x + cos(an) * 80, y + sin(an) * 80, an + rand(-0.2, 0.2), rand(500, 900), 120, WARM, rand(0.5, 0.9)); }); sky.hushTo = 0;
+}
+function* cord() {                 // lights out
+  const c = ink(), x = W * 0.5, s = 250, y = H * 0.6; let t = 0; const line_ = (dy, k = 1) => { line(x + 44, -10, x + 44, H * 0.2 + dy, 1.2, c, 0.7 * k, 4); glint(x + 44, H * 0.2 + dy + 6, 5, c, k); }; yield* over(2.4, k => line_(-H * 0.25 * (1 - smooth(0, 1, k)))); let px = -60; while (px < x) { const dt = yield; t += dt; px += 150 * dt; figure(person(t * 0.95 % 1), px, y, s, s, 0, c, 1); line_(0); } const reach = d => { const f = person(0.25, 'wave'); figure(f, x, y, s, s, 0, c, 1); line_(d); };
+  yield* over(1, () => { figure(person(0, 'stand'), x, y, s, s, 0, c, 1); line_(0); }); yield* over(0.5, k => reach(40 * k)); sky.dimTo = 0; world.off = 1; text('CLICK', x + 130, H * 0.2, 26, 1.6, c); yield* over(3.4, (k, tt) => { if (tt < 0.7) text('CLICK', x + 130, H * 0.2, 26, 1.6, c, 1 - tt / 0.7); const b = tt % 1.7 < 0.12 ? 0 : 1; if (b && tt > 0.8) { glint(x + 6, y - s * 0.89, 2, c, 1); glint(x + 24, y - s * 0.89, 2, c, 1); } if (tt > 1.4 && tt < 1.6) speak('HELLO?', 3); }); yield* over(0.4, k => { if (k > 0.6) text('CLICK', x + 130, H * 0.2, 26, 1.6, c); }); sky.dimTo = 1; sky.dim = 0.9; world.off = 0; yield* over(2, (k, tt) => { figure(person(tt % 1, 'wave'), x, y, s, s, 0, c, 1); line_(20 * (1 - k)); caption('SORRY', x, y - s - 70, c, inout(tt, 2, 0.3)); }); while (px < W + 90) { const dt = yield; t += dt; px = px < x ? x : px; px += 160 * dt; figure(person(t * 0.95 % 1), px, y, s, s, 0, c, 1); line_(-H * 0.02 * max(0, px - x) / 20); }
+}
+function* comet() {                // the big one
+  const dir = pick([-1, 1]), T = 30; speak('EVERY 76 YEARS. AND TODAY', 5); cam.pose = 'point'; yield* over(T, (k, t) => { const a = inout(t, T, 3), u = lerp(-0.1, 1.1, k), x = W * (dir > 0 ? u : 1 - u), y = H * (0.16 + 0.26 * k); for (let i = 0; i < 46; i++) { const h = hash(i * 1.3), sp = (h - 0.5) * 0.36, L = 170 + 430 * hash(i * 2.9), an = -0.32 + sp, dx = -cos(an) * dir, dy = sin(an), tw = 0.6 + 0.4 * sin(t * 2.4 + i * 1.7); for (let j = 0; j < 4; j++) line(x + dx * L * j / 4, y + dy * L * j / 4, x + dx * L * (j + 1) / 4, y + dy * L * (j + 1) / 4, 2.2 * (1 - j / 5), h > 0.5 ? [0.45, 0.7, 1] : [0.95, 0.9, 0.8], a * 0.42 * tw * (1 - j / 4) ** 1.3, 16); } dot(x, y, 6, [0.9, 0.97, 1], a, 80); dot(x, y, 3, [1, 1, 1], a, 30); watch(x, y); if (chance(0.3)) bits.push({ x: x - dir * 30, y, vx: -dir * rand(20, 90), vy: rand(-40, 10), c: [0.8, 0.9, 1], t: 0, life: rand(1, 2), g: 0, r: rand(0.5, 1.2) }); }); cam.pose = 'stand';
+}
+function* guests() {               // they only need directions
+  const x = W * rand(0.4, 0.6), c = [0.5, 1, 0.75], y = H * 0.33; yield* over(18, (k, t) => { const a = smooth(0, 2.4, t), b = smooth(15, 17.4, t), ux = lerp(-200, x, a) + b * b * W, uy = y + sin(t * 1.7) * 9 - b * 160; watch(ux, uy); at(ux, uy, 250, 250, (1 - a) * 0.2 - b * 0.25, () => { const u = ufo(0); sketch(u, 2, c, 0.9, 12); u.lamps.forEach(([p, q], i) => dot(p, q, 4, [WARM, c, [1, 0.4, 0.5]][i % 3], (floor(t * 5) + i) % 3 ? 0.25 : 1, 18)); }); if (t > 3.4 && t < 6.4) text('IS THIS EARTH', ux, uy - 120, 28, 1.7, c, inout(t - 3.4, 3, 0.4)); if (t > 6.6 && t < 6.7) { speak('YES', 2.4); cam.pose = 'wave'; } if (t > 9 && t < 11.6) text('OH. SORRY', ux, uy - 120, 28, 1.7, c, inout(t - 9, 2.6, 0.4)); if (t > 11.8 && t < 14.6) text('NICE DOG', ux, uy - 120, 28, 1.7, c, inout(t - 11.8, 2.8, 0.4)); if (t > 13) cam.dog = 'wag'; }); cam.pose = 'stand'; cam.dog = 'sit';
+}
+
+// ---------------------------------------------------------------- mouse
+function mouseDown(x, y) { shoot(x - 120, y - 60, 0.46, 700, 130, INK, 0.7); push(x, y, 150, 70); spark(x, y, 7, 60); }
+function hands(dt) { const k = mouse.near; if (k < 0.02) return; const n = stars.filter(s => s.m > 0.24 && s.y < H * GROUND && hypot(s.x - mouse.x, s.y - mouse.y) < 130); n.sort((a, b) => hypot(a.x - mouse.x, a.y - mouse.y) - hypot(b.x - mouse.x, b.y - mouse.y)); n.length = min(n.length, 9); for (let i = 0; i < n.length; i++) { let best = null, bd = 1e9; for (let j = 0; j < i; j++) { const d = hypot(n[i].x - n[j].x, n[i].y - n[j].y); if (d < bd) { bd = d; best = n[j]; } } const a = 0.45 * k * (1 - hypot(n[i].x - mouse.x, n[i].y - mouse.y) / 135); if (best) line(n[i].x, n[i].y, best.x, best.y, 1.1, INK, a, 6); dot(n[i].x, n[i].y, 1.3, INK, a * 1.7, 9); } world.held = n.length; }
+
+// ---------------------------------------------------------------- director
+const COMMON = { chart: 14, wander: 13, hunt: 5, wish: 10, meteor: 8, shower: 4, leviathan: 4, angler: 5, cow: 4, satellite: 5, sneeze: 4, dots: 6, sweeper: 5, dance: 5, dropped: 5, lanterns: 4, trails: 4, clockface: 3, scope: 6, archer: 4, snack: 5 };
+const RARE = { draco: 3, cord: 3, comet: 3, guests: 3 };
+Object.assign(director, { common: COMMON, rare: RARE, run: { chart, wander, hunt, wish, meteor, shower, leviathan, angler, cow, satellite, sneeze, dots, sweeper, dance, dropped, lanterns, trails, clockface, scope, archer, snack, draco, cord, comet, guests },
+  fits: n => PLACE !== 'none' || !['scope', 'dropped'].includes(n),
+  calm() { Object.assign(sky, { spinTo: 1, dimTo: 1, trail: 0, hushTo: 0 }); Object.assign(cam, { pose: 'stand', dog: 'sit', away: 0, dogTo: 0, lookTo: -1.1 }); world.gaze = null; for (const s of stars) { s.held = 0; s.k = 1; } } });
+world.front = [];
+
+// ---------------------------------------------------------------- frame
+function resize() { if (!sizeLines()) return; director.cur = null; director.name = ''; director.calm(); sow(); plant(); }
+function update(dt) {
+  begin(); world.t += dt; world.front = []; mouseEase(dt); turnSky(dt); hands(dt); direct(dt); drawBits(dt); drawGround(dt); if (world.gaze) world.gaze(); for (const f of world.front) if (f) f();
+}
+const MILKY = num('milky', 1, 0, 2);
+function render() { VARS.set([sky.px, sky.py, sky.a, hypot(W, H) * 0.75, MILKY * sky.dim * (1 - 0.35 * sky.hush), sky.dim, GROUND, 0]); present(); }
+const BAKE = `
+  vec2 u = (q - 0.5) * 2.0; float v = u.y * 1.0 - 0.12; float w = fbm(u * vec2(3.0, 3.0) + 4.0); float band = exp(-pow((v + (w - 0.5) * 0.16) * 5.2, 2.0)); float d = fbm(u * vec2(7.0, 11.0) + 9.0), rift = smoothstep(0.46, 0.66, fbm(u * vec2(5.0, 14.0) + 31.0)) * exp(-pow((v + 0.01) * 10.0, 2.0));
+  float g = band * (0.35 + 1.1 * d * d) * (1.0 - 0.8 * rift); float hue = fbm(u * 4.0 + 60.0); vec3 c = mix(vec3(0.4, 0.5, 0.85), vec3(0.85, 0.6, 0.62), smoothstep(0.4, 0.7, hue)) * g; float far = fbm(u * 2.5 + 80.0); c += vec3(0.1, 0.12, 0.3) * smoothstep(0.45, 0.8, far) * 0.3; return sqrt(max(c * 0.42, 0.0));`;
+const SKY = `
+  vec2 r = p - v[0].xy * res; float a = -v[0].z; r = vec2(r.x * cos(a) - r.y * sin(a), r.x * sin(a) + r.y * cos(a)) / v[0].w; vec2 t = r * 0.5 + 0.5; vec3 m = texture(baked, vec2(t.x, 1.0 - t.y)).rgb; m *= m;
+  float h = q.y / v[1].z; vec3 c = mix(vec3(0.004, 0.008, 0.024), vec3(0.012, 0.026, 0.062), smoothstep(0.1, 0.8, h)); c += vec3(0.03, 0.05, 0.085) * smoothstep(0.62, 1.05, h); return c * (0.35 + 0.65 * v[1].y) + m * v[1].x * smoothstep(1.02, 0.55, h);`;
+if (initLines(SKY, BAKE)) start();
+</script>
+</body>
+</html>
